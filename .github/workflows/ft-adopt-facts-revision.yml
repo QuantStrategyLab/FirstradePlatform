@@ -12,8 +12,8 @@ permissions:
   contents: read
 
 env:
-  GCP_PROJECT_ID: firstradequant
-  GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: firstrade-platform-deploy@firstradequant.iam.gserviceaccount.com
+  GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: ${{ secrets.GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
 
 concurrency:
   group: Deploy Cloud Run-${{ github.ref_name }}
@@ -35,6 +35,12 @@ jobs:
       EXECUTION_EVIDENCE_SYNC_URL: ${{ vars.EXECUTION_EVIDENCE_SYNC_URL }}
       APPROVED_ACCOUNT_FACTS_SYNC_URL: ${{ vars.FIRSTRADE_ACCOUNT_FACTS_SYNC_URL }}
     steps:
+      - name: Preflight required secrets
+        run: |
+          set -euo pipefail
+          test -n "${GCP_PROJECT_ID:-}" || { echo "::error::missing secret GCP_PROJECT_ID"; exit 1; }
+          test -n "${GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT:-}" || { echo "::error::missing secret GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT"; exit 1; }
+
       - name: Validate source
         run: |
           set -euo pipefail

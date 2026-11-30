@@ -25,14 +25,21 @@ on:
         required: false
         default: false
         type: boolean
+    secrets:
+      GCP_PROJECT_ID:
+        required: true
+      GCP_SCHEDULER_SERVICE_ACCOUNT:
+        required: true
+      GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT:
+        required: true
 
 permissions:
   contents: read
 
 env:
-  GCP_PROJECT_ID: firstradequant
-  GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: firstrade-platform-deploy@firstradequant.iam.gserviceaccount.com
-  GCP_SCHEDULER_SERVICE_ACCOUNT: firstrade-platform-scheduler@firstradequant.iam.gserviceaccount.com
+  GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: ${{ secrets.GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
+  GCP_SCHEDULER_SERVICE_ACCOUNT: ${{ secrets.GCP_SCHEDULER_SERVICE_ACCOUNT }}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref_name }}
@@ -53,6 +60,13 @@ jobs:
       CLOUD_SCHEDULER_LOCATION: ${{ vars.CLOUD_SCHEDULER_LOCATION }}
       FIRSTRADE_ACCOUNT_FACTS_SYNC_TOKEN_SECRET_NAME: ${{ vars.FIRSTRADE_ACCOUNT_FACTS_SYNC_TOKEN_SECRET_NAME }}
     steps:
+      - name: Preflight required secrets
+        run: |
+          set -euo pipefail
+          test -n "${GCP_PROJECT_ID:-}" || { echo "::error::missing secret GCP_PROJECT_ID"; exit 1; }
+          test -n "${GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT:-}" || { echo "::error::missing secret GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT"; exit 1; }
+          test -n "${GCP_SCHEDULER_SERVICE_ACCOUNT:-}" || { echo "::error::missing secret GCP_SCHEDULER_SERVICE_ACCOUNT"; exit 1; }
+
       - name: Validate inputs
         run: |
           set -euo pipefail

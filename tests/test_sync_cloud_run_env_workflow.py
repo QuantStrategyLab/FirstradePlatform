@@ -295,7 +295,7 @@ def test_sync_cloud_run_env_workflow_syncs_scheduler_from_sync_plan():
     workflow = workflow_path.read_text(encoding="utf-8")
 
     assert "Sync Cloud Scheduler schedule" in workflow
-    assert "GCP_SCHEDULER_SERVICE_ACCOUNT: firstrade-platform-scheduler@firstradequant.iam.gserviceaccount.com" in workflow
+    assert "GCP_SCHEDULER_SERVICE_ACCOUNT: ${{ secrets.GCP_SCHEDULER_SERVICE_ACCOUNT }}" in workflow
     assert "MONITOR_DISPATCH_TARGETS_JSON=${monitor_targets_json}" in workflow
     assert 'scheduler_location="${CLOUD_SCHEDULER_LOCATION:-${CLOUD_RUN_REGION}}"' in workflow
     assert 'plan = json.loads(os.environ["SYNC_PLAN_JSON"])' in workflow
