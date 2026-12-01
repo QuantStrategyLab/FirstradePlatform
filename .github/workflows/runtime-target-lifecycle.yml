@@ -15,8 +15,8 @@ on:
     - cron: "37 * * * *"
 
 env:
-  GCP_PROJECT_ID: firstradequant
-  GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: firstrade-platform-deploy@firstradequant.iam.gserviceaccount.com
+  GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: ${{ secrets.GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
 
 permissions:
   contents: read
@@ -56,6 +56,12 @@ jobs:
       RUNTIME_HEARTBEAT_SCHEDULER_LOCATION: ${{ vars.RUNTIME_HEARTBEAT_SCHEDULER_LOCATION || vars.CLOUD_RUN_REGION || 'us-central1' }}
       EXECUTION_EVIDENCE_SYNC_URL: ${{ vars.EXECUTION_EVIDENCE_SYNC_URL }}
     steps:
+      - name: Preflight required secrets
+        run: |
+          set -euo pipefail
+          test -n "${GCP_PROJECT_ID:-}" || { echo "::error::missing secret GCP_PROJECT_ID"; exit 1; }
+          test -n "${GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT:-}" || { echo "::error::missing secret GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT"; exit 1; }
+
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -229,6 +235,12 @@ jobs:
       QSL_CONSOLE_BASE_URL: ${{ vars.QSL_CONSOLE_BASE_URL }}
       EXECUTION_EVIDENCE_SYNC_URL: ${{ vars.EXECUTION_EVIDENCE_SYNC_URL }}
     steps:
+      - name: Preflight required secrets
+        run: |
+          set -euo pipefail
+          test -n "${GCP_PROJECT_ID:-}" || { echo "::error::missing secret GCP_PROJECT_ID"; exit 1; }
+          test -n "${GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT:-}" || { echo "::error::missing secret GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT"; exit 1; }
+
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 

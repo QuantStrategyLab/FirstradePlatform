@@ -428,9 +428,9 @@ def test_workflow_is_opt_in_read_only_and_reuses_existing_identity():
     assert "refs/heads/main" in workflow
     assert "secrets.CLOUD_RUN_SERVICE" in workflow
     assert "vars.CLOUD_RUN_REGION" in workflow
-    assert "GCP_PROJECT_ID: firstradequant" in workflow
+    assert "GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}" in workflow
     assert "google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093" in workflow
-    assert "firstrade-platform-deploy@firstradequant.iam.gserviceaccount.com" in workflow
+    assert "${{ secrets.GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}" in workflow
     assert "secrets.GCP_WORKLOAD_IDENTITY_PROVIDER" in workflow
     assert "gcloud run services describe" in workflow
     assert "gcloud run revisions list" in workflow

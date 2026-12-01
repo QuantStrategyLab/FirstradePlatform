@@ -49,8 +49,8 @@ permissions:
   contents: read
 
 env:
-  GCP_PROJECT_ID: firstradequant
-  GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: firstrade-platform-deploy@firstradequant.iam.gserviceaccount.com
+  GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: ${{ secrets.GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
 
 # Share the existing deployment lock while this bounded read-only inspection runs.
 concurrency:
@@ -73,6 +73,12 @@ jobs:
       FAILURE_WINDOW_START: ${{ inputs.failure_window_start }}
       FAILURE_WINDOW_END: ${{ inputs.failure_window_end }}
     steps:
+      - name: Preflight required secrets
+        run: |
+          set -euo pipefail
+          test -n "${GCP_PROJECT_ID:-}" || { echo "::error::missing secret GCP_PROJECT_ID"; exit 1; }
+          test -n "${GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT:-}" || { echo "::error::missing secret GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT"; exit 1; }
+
       - name: Validate fixed target, source, and bounded time window
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
