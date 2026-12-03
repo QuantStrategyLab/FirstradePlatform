@@ -1,0 +1,145 @@
+name: FT read-only session renew
+
+# Dedicated read-only session renewal workflow decoupled from live trading (/run).
+# Verifies the pre-provisioned <service>-session-renew-scheduler job targets HTTPS
+# /session-renew with OIDC before dispatch, captures GCS session-cache object metadata
+# before and after dispatch, and fails closed unless both AttemptFinished succeeds and
+# the session cache object generation/update time actually advances.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: ${{ secrets.GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
+
+concurrency:
+  group: ft-readonly-session-renew
+  cancel-in-progress: false
+
+jobs:
+  renew:
+    if: github.ref == 'refs/heads/main'
+    name: Renew Firstrade read-only session cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CLOUD_RUN_REGION: ${{ vars.CLOUD_RUN_REGION }}
+      CLOUD_RUN_SERVICE: ${{ secrets.CLOUD_RUN_SERVICE }}
+      CLOUD_SCHEDULER_LOCATION: ${{ vars.CLOUD_SCHEDULER_LOCATION || vars.CLOUD_RUN_REGION }}
+      FIRSTRADE_GCS_STATE_BUCKET: ${{ secrets.FIRSTRADE_GCS_STATE_BUCKET }}
+      FIRSTRADE_STATE_PREFIX: ${{ vars.FIRSTRADE_STATE_PREFIX || 'firstrade-platform' }}
+    steps:
+      - name: Checkout verification helper
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Preflight required configuration
+        env:
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+        run: |
+          set -euo pipefail
+          test -n "${GCP_PROJECT_ID:-}" || { echo "::error::missing secret GCP_PROJECT_ID"; exit 1; }
+          test -n "${GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT:-}" || { echo "::error::missing secret GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT"; exit 1; }
+          test -n "${GCP_WORKLOAD_IDENTITY_PROVIDER:-}" || { echo "::error::missing secret GCP_WORKLOAD_IDENTITY_PROVIDER"; exit 1; }
+          test -n "${CLOUD_RUN_REGION:-}" || { echo "::error::missing var CLOUD_RUN_REGION"; exit 1; }
+          test -n "${CLOUD_RUN_SERVICE:-}" || { echo "::error::missing secret CLOUD_RUN_SERVICE"; exit 1; }
+          test -n "${FIRSTRADE_GCS_STATE_BUCKET:-}" || { echo "::error::missing secret FIRSTRADE_GCS_STATE_BUCKET"; exit 1; }
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
+        with:
+          project_id: ${{ env.GCP_PROJECT_ID }}
+          version: ">= 416.0.0"
+
+      - name: Verify scheduler target, dispatch /session-renew, and confirm cache renewal
+        run: |
+          set -euo pipefail
+          job_name="${CLOUD_RUN_SERVICE}-session-renew-scheduler"
+          location="${CLOUD_SCHEDULER_LOCATION}"
+          cache_prefix="gs://${FIRSTRADE_GCS_STATE_BUCKET}/${FIRSTRADE_STATE_PREFIX}/sessions/**"
+
+          # 1. Fail-closed pre-dispatch check: describe the scheduler job and verify
+          #    it strictly targets HTTPS /session-renew with OIDC (never /run).
+          job_json="$(
+            gcloud scheduler jobs describe "${job_name}" \
+              --project="${GCP_PROJECT_ID}" \
+              --location="${location}" \
+              --format=json
+          )"
+          JOB_JSON="${job_json}" python3 scripts/verify_probe_renewal_log.py validate-job
+
+          list_cache_metadata() {
+            local out err_file rc
+            err_file="$(mktemp)"
+            set +e
+            out="$(gcloud storage objects list "${cache_prefix}" --format=json 2>"${err_file}")"
+            rc=$?
+            set -e
+            if [ "${rc}" -ne 0 ]; then
+              if grep -qiE "matched no objects|not found" "${err_file}"; then
+                rm -f "${err_file}"
+                echo "[]"
+                return 0
+              fi
+              echo "::error::Failed to list GCS session-cache metadata (${cache_prefix}): $(cat "${err_file}")" >&2
+              rm -f "${err_file}"
+              return 1
+            fi
+            rm -f "${err_file}"
+            printf '%s\n' "${out}"
+          }
+
+          # 2. Snapshot GCS session-cache object metadata (generation/updated) BEFORE dispatch.
+          before_cache_json="$(list_cache_metadata)"
+          triggered_at="$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)"
+
+          # 3. Never mutate or create jobs; only dispatch the verified read-only scheduler job.
+          gcloud scheduler jobs run "${job_name}" \
+            --project="${GCP_PROJECT_ID}" \
+            --location="${location}" \
+            --quiet
+          echo "Dispatched verified /session-renew job ${job_name} at ${triggered_at}; verifying completion..."
+
+          # 4. Poll Cloud Logging AttemptFinished correlated to this dispatch, then verify
+          #    that the GCS session cache object generation/update time actually advanced.
+          for _attempt in $(seq 1 60); do
+            sleep 10
+            logs_json="$(
+              gcloud logging read \
+                "resource.type=\"cloud_scheduler_job\" AND resource.labels.job_id=\"${job_name}\" AND jsonPayload.\"@type\"=\"type.googleapis.com/google.cloud.scheduler.logging.AttemptFinished\" AND timestamp>=\"${triggered_at}\"" \
+                --project="${GCP_PROJECT_ID}" \
+                --order=desc \
+                --limit=5 \
+                --format=json
+            )"
+            set +e
+            outcome="$(LOGS_JSON="${logs_json}" TRIGGERED_AT="${triggered_at}" python3 scripts/verify_probe_renewal_log.py evaluate-logs)"
+            eval_rc=$?
+            set -e
+            if [ "${eval_rc}" -eq 0 ] && [ "${outcome}" = "ok" ]; then
+              after_cache_json="$(list_cache_metadata)"
+              BEFORE_CACHE_JSON="${before_cache_json}" \
+                AFTER_CACHE_JSON="${after_cache_json}" \
+                TRIGGERED_AT="${triggered_at}" \
+                python3 scripts/verify_probe_renewal_log.py verify-cache
+              echo "Read-only /session-renew completed and GCS session cache generation/timestamp advanced."
+              exit 0
+            fi
+            if [ "${eval_rc}" -ne 0 ] || [[ "${outcome}" == failed:* ]]; then
+              echo "::error::Read-only /session-renew failed (${outcome})." >&2
+              exit 1
+            fi
+          done
+          echo "::error::Timed out waiting for AttemptFinished log entry from ${job_name}." >&2
+          exit 1
