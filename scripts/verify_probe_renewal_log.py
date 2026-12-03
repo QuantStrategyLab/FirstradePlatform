@@ -117,19 +117,24 @@ def evaluate_attempt_finished_logs(
         payload = entry.get("jsonPayload")
         if not isinstance(payload, dict):
             continue
+        payload_type = payload.get("@type")
+        is_attempt_finished = isinstance(payload_type, str) and payload_type.endswith("AttemptFinished")
+        if payload_type is not None and not is_attempt_finished:
+            continue
         if not _entry_matches_expected_path(payload, expected_path):
             return "failed:unexpected_target_url"
-        # Cloud Scheduler AttemptFinished omits proto3 default status (0 / OK) on HTTP 2xx.
-        if "status" not in payload or payload["status"] is None:
-            return "ok"
-        raw_status = payload["status"]
+        raw_status = payload.get("status")
+        # Cloud Scheduler AttemptFinished omits proto3 default status (0 / OK) on HTTP 2xx,
+        # or serializes it as null / "". Require explicit AttemptFinished @type before accepting.
+        if raw_status is None or (isinstance(raw_status, str) and not raw_status.strip()):
+            if is_attempt_finished:
+                return "ok"
+            continue
         if isinstance(raw_status, bool):
             continue
         if isinstance(raw_status, int):
             return "ok" if raw_status == 0 or 200 <= raw_status < 300 else f"failed:{raw_status}"
         text = str(raw_status).strip().upper()
-        if not text:
-            continue
         if text == "OK" or (text.isdigit() and (int(text) == 0 or 200 <= int(text) < 300)):
             return "ok"
         return f"failed:{text}"
