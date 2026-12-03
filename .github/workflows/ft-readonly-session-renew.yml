@@ -1,9 +1,10 @@
 name: FT read-only session renew
 
 # Dedicated read-only session renewal workflow decoupled from live trading (/run).
-# Triggers the pre-provisioned read-only probe Cloud Scheduler job (which hits /probe
-# to run read-only TOTP 2FA session check/renewal) without requiring Cloud Run describe
-# permissions, and verifies a fresh AttemptFinished success entry in Cloud Logging.
+# Verifies the pre-provisioned <service>-session-renew-scheduler job targets HTTPS
+# /session-renew with OIDC before dispatch, captures GCS session-cache object metadata
+# before and after dispatch, and fails closed unless both AttemptFinished succeeds and
+# the session cache object generation/update time actually advances.
 on:
   workflow_dispatch:
 
@@ -31,6 +32,8 @@ jobs:
       CLOUD_RUN_REGION: ${{ vars.CLOUD_RUN_REGION }}
       CLOUD_RUN_SERVICE: ${{ secrets.CLOUD_RUN_SERVICE }}
       CLOUD_SCHEDULER_LOCATION: ${{ vars.CLOUD_SCHEDULER_LOCATION || vars.CLOUD_RUN_REGION }}
+      FIRSTRADE_GCS_STATE_BUCKET: ${{ secrets.FIRSTRADE_GCS_STATE_BUCKET }}
+      FIRSTRADE_STATE_PREFIX: ${{ vars.FIRSTRADE_STATE_PREFIX || 'firstrade-platform' }}
     steps:
       - name: Checkout verification helper
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -45,6 +48,7 @@ jobs:
           test -n "${GCP_WORKLOAD_IDENTITY_PROVIDER:-}" || { echo "::error::missing secret GCP_WORKLOAD_IDENTITY_PROVIDER"; exit 1; }
           test -n "${CLOUD_RUN_REGION:-}" || { echo "::error::missing var CLOUD_RUN_REGION"; exit 1; }
           test -n "${CLOUD_RUN_SERVICE:-}" || { echo "::error::missing secret CLOUD_RUN_SERVICE"; exit 1; }
+          test -n "${FIRSTRADE_GCS_STATE_BUCKET:-}" || { echo "::error::missing secret FIRSTRADE_GCS_STATE_BUCKET"; exit 1; }
 
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
@@ -58,20 +62,36 @@ jobs:
           project_id: ${{ env.GCP_PROJECT_ID }}
           version: ">= 416.0.0"
 
-      - name: Trigger existing read-only probe scheduler and verify completion
+      - name: Verify scheduler target, dispatch /session-renew, and confirm cache renewal
         run: |
           set -euo pipefail
-          job_name="${CLOUD_RUN_SERVICE}-probe-scheduler"
+          job_name="${CLOUD_RUN_SERVICE}-session-renew-scheduler"
           location="${CLOUD_SCHEDULER_LOCATION}"
+          cache_prefix="gs://${FIRSTRADE_GCS_STATE_BUCKET}/${FIRSTRADE_STATE_PREFIX}/sessions/**"
+
+          # 1. Fail-closed pre-dispatch check: describe the scheduler job and verify
+          #    it strictly targets HTTPS /session-renew with OIDC (never /run).
+          job_json="$(
+            gcloud scheduler jobs describe "${job_name}" \
+              --project="${GCP_PROJECT_ID}" \
+              --location="${location}" \
+              --format=json
+          )"
+          JOB_JSON="${job_json}" python3 scripts/verify_probe_renewal_log.py validate-job
+
+          # 2. Snapshot GCS session-cache object metadata (generation/updated) BEFORE dispatch.
+          before_cache_json="$(gcloud storage objects list "${cache_prefix}" --format=json 2>/dev/null || echo '[]')"
           triggered_at="$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)"
 
-          # Never mutate or create jobs; only dispatch the pre-provisioned read-only probe job.
+          # 3. Never mutate or create jobs; only dispatch the verified read-only scheduler job.
           gcloud scheduler jobs run "${job_name}" \
             --project="${GCP_PROJECT_ID}" \
             --location="${location}" \
             --quiet
-          echo "Dispatched read-only probe job ${job_name} at ${triggered_at}; verifying completion..."
+          echo "Dispatched verified /session-renew job ${job_name} at ${triggered_at}; verifying completion..."
 
+          # 4. Poll Cloud Logging AttemptFinished correlated to this dispatch, then verify
+          #    that the GCS session cache object generation/update time actually advanced.
           for _attempt in $(seq 1 60); do
             sleep 10
             logs_json="$(
@@ -82,13 +102,21 @@ jobs:
                 --limit=5 \
                 --format=json
             )"
-            outcome="$(LOGS_JSON="${logs_json}" TRIGGERED_AT="${triggered_at}" python3 scripts/verify_probe_renewal_log.py)"
-            if [ "${outcome}" = "ok" ]; then
-              echo "Read-only probe renewal completed cleanly."
+            set +e
+            outcome="$(LOGS_JSON="${logs_json}" TRIGGERED_AT="${triggered_at}" python3 scripts/verify_probe_renewal_log.py evaluate-logs)"
+            eval_rc=$?
+            set -e
+            if [ "${eval_rc}" -eq 0 ] && [ "${outcome}" = "ok" ]; then
+              after_cache_json="$(gcloud storage objects list "${cache_prefix}" --format=json 2>/dev/null || echo '[]')"
+              BEFORE_CACHE_JSON="${before_cache_json}" \
+                AFTER_CACHE_JSON="${after_cache_json}" \
+                TRIGGERED_AT="${triggered_at}" \
+                python3 scripts/verify_probe_renewal_log.py verify-cache
+              echo "Read-only /session-renew completed and GCS session cache generation/timestamp advanced."
               exit 0
             fi
-            if [[ "${outcome}" == failed:* ]]; then
-              echo "::error::Read-only probe renewal failed (${outcome})." >&2
+            if [ "${eval_rc}" -ne 0 ] || [[ "${outcome}" == failed:* ]]; then
+              echo "::error::Read-only /session-renew failed (${outcome})." >&2
               exit 1
             fi
           done
