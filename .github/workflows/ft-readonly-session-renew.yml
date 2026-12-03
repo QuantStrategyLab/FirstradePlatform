@@ -1,9 +1,9 @@
 name: FT read-only session renew
 
 # Dedicated read-only session renewal workflow decoupled from live trading (/run).
-# Triggers the existing read-only probe Cloud Scheduler job directly (without requiring
-# Cloud Run service-describe permissions) and verifies a fresh HTTP 200 /probe log entry
-# after trigger time so TOTP 2FA renewal refreshes the GCS session cache fail-closed.
+# Triggers the pre-provisioned read-only probe Cloud Scheduler job (which hits /probe
+# to run read-only TOTP 2FA session check/renewal) without requiring Cloud Run describe
+# permissions, and verifies a fresh AttemptFinished success entry in Cloud Logging.
 on:
   workflow_dispatch:
 
@@ -32,6 +32,9 @@ jobs:
       CLOUD_RUN_SERVICE: ${{ secrets.CLOUD_RUN_SERVICE }}
       CLOUD_SCHEDULER_LOCATION: ${{ vars.CLOUD_SCHEDULER_LOCATION || vars.CLOUD_RUN_REGION }}
     steps:
+      - name: Checkout verification helper
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
       - name: Preflight required configuration
         run: |
           set -euo pipefail
@@ -64,45 +67,20 @@ jobs:
             --project="${GCP_PROJECT_ID}" \
             --location="${location}" \
             --quiet
-          echo "Dispatched read-only probe job ${job_name} at ${triggered_at}; verifying HTTP completion..."
+          echo "Dispatched read-only probe job ${job_name} at ${triggered_at}; verifying completion..."
 
-          # Poll Cloud Logging for the completed Cloud Scheduler AttemptFinished entry after triggered_at.
-          # Fail-closed: only an explicit status.code == 0 (or HTTP 200) recorded after triggered_at passes.
           for _attempt in $(seq 1 60); do
             sleep 10
             logs_json="$(
               gcloud logging read \
-                "resource.type=\"cloud_scheduler_job\" AND resource.labels.job_id=\"${job_name}\" AND jsonPayload.@type=\"type.googleapis.com/google.cloud.scheduler.logging.AttemptFinished\" AND timestamp>=\"${triggered_at}\"" \
+                "resource.type=\"cloud_scheduler_job\" AND resource.labels.job_id=\"${job_name}\" AND jsonPayload.\"@type\"=\"type.googleapis.com/google.cloud.scheduler.logging.AttemptFinished\" AND timestamp>=\"${triggered_at}\"" \
                 --project="${GCP_PROJECT_ID}" \
                 --limit=5 \
                 --format=json
             )"
-            outcome="$(LOGS_JSON="${logs_json}" TRIGGERED_AT="${triggered_at}" python3 - <<'PY'
-          import json, os
-          from datetime import datetime, timezone
-
-          def parse_ts(value: str) -> datetime:
-              return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
-
-          triggered = parse_ts(os.environ["TRIGGERED_AT"])
-          entries = json.loads(os.environ["LOGS_JSON"] or "[]")
-          for entry in entries:
-              ts_raw = entry.get("timestamp")
-              if not isinstance(ts_raw, str) or parse_ts(ts_raw) < triggered:
-                  continue
-              payload = entry.get("jsonPayload") or {}
-              status = str(payload.get("status") or "").strip().upper()
-              if status == "OK":
-                  print("ok")
-                  raise SystemExit(0)
-              if status:
-                  print(f"failed:{status}")
-                  raise SystemExit(0)
-          print("pending")
-          PY
-            )"
+            outcome="$(LOGS_JSON="${logs_json}" TRIGGERED_AT="${triggered_at}" python3 scripts/verify_probe_renewal_log.py)"
             if [ "${outcome}" = "ok" ]; then
-              echo "Read-only probe renewal completed with AttemptFinished status=OK."
+              echo "Read-only probe renewal completed cleanly."
               exit 0
             fi
             if [[ "${outcome}" == failed:* ]]; then
