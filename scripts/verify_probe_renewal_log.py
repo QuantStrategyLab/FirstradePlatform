@@ -41,16 +41,14 @@ def evaluate_attempt_finished_logs(entries: list[dict[str, Any]], triggered_at: 
         if not isinstance(payload, dict) or "status" not in payload:
             continue
         raw_status = payload["status"]
-        if raw_status is None:
+        if raw_status is None or isinstance(raw_status, bool):
             continue
-        if isinstance(raw_status, bool):
-            return f"failed:{raw_status}"
         if isinstance(raw_status, int):
-            return "ok" if raw_status in (0, 200) else f"failed:{raw_status}"
+            return "ok" if raw_status == 0 or 200 <= raw_status < 300 else f"failed:{raw_status}"
         text = str(raw_status).strip().upper()
         if not text:
             continue
-        if text in ("OK", "0", "200"):
+        if text == "OK" or (text.isdigit() and (int(text) == 0 or 200 <= int(text) < 300)):
             return "ok"
         return f"failed:{text}"
     return "pending"
@@ -59,11 +57,18 @@ def evaluate_attempt_finished_logs(entries: list[dict[str, Any]], triggered_at: 
 def main() -> int:
     raw_logs = os.environ.get("LOGS_JSON", "[]") or "[]"
     triggered_at = os.environ.get("TRIGGERED_AT", "")
-    entries = json.loads(raw_logs)
-    if not isinstance(entries, list):
+    try:
+        entries = json.loads(raw_logs)
+    except json.JSONDecodeError:
         print("failed:invalid_logs")
         return 0
-    print(evaluate_attempt_finished_logs(entries, triggered_at))
+    if not isinstance(entries, list) or not triggered_at:
+        print("failed:invalid_logs")
+        return 0
+    try:
+        print(evaluate_attempt_finished_logs(entries, triggered_at))
+    except ValueError:
+        print("failed:invalid_triggered_at")
     return 0
 
 
