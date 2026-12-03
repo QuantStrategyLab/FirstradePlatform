@@ -1,0 +1,108 @@
+name: FT read-only session renew
+
+# Dedicated read-only session renewal workflow decoupled from live trading (/run).
+# Invokes only /session-renew on the internal Cloud Run service via Cloud Scheduler
+# OIDC so TOTP 2FA session renewal refreshes the GCS session cache without touching
+# trading switches, orders, or monthly session-check markers.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: ${{ secrets.GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
+  GCP_SCHEDULER_SERVICE_ACCOUNT: ${{ secrets.GCP_SCHEDULER_SERVICE_ACCOUNT }}
+
+concurrency:
+  group: ft-readonly-session-renew
+  cancel-in-progress: false
+
+jobs:
+  renew:
+    if: github.ref == 'refs/heads/main'
+    name: Renew Firstrade read-only session cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CLOUD_RUN_REGION: ${{ vars.CLOUD_RUN_REGION }}
+      CLOUD_RUN_SERVICE: ${{ secrets.CLOUD_RUN_SERVICE }}
+      CLOUD_SCHEDULER_LOCATION: ${{ vars.CLOUD_SCHEDULER_LOCATION || vars.CLOUD_RUN_REGION }}
+    steps:
+      - name: Preflight required configuration
+        run: |
+          set -euo pipefail
+          test -n "${GCP_PROJECT_ID:-}" || { echo "::error::missing secret GCP_PROJECT_ID"; exit 1; }
+          test -n "${GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT:-}" || { echo "::error::missing secret GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT"; exit 1; }
+          test -n "${GCP_SCHEDULER_SERVICE_ACCOUNT:-}" || { echo "::error::missing secret GCP_SCHEDULER_SERVICE_ACCOUNT"; exit 1; }
+          test -n "${CLOUD_RUN_REGION:-}" || { echo "::error::missing var CLOUD_RUN_REGION"; exit 1; }
+          test -n "${CLOUD_RUN_SERVICE:-}" || { echo "::error::missing secret CLOUD_RUN_SERVICE"; exit 1; }
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
+        with:
+          project_id: ${{ env.GCP_PROJECT_ID }}
+          version: ">= 416.0.0"
+
+      - name: Trigger read-only /session-renew via Cloud Scheduler OIDC
+        run: |
+          set -euo pipefail
+          service_url="$(
+            gcloud run services describe "${CLOUD_RUN_SERVICE}" \
+              --project="${GCP_PROJECT_ID}" \
+              --region="${CLOUD_RUN_REGION}" \
+              --format='value(status.url)'
+          )"
+          if [ -z "${service_url}" ]; then
+            echo "Unable to resolve Cloud Run service URL." >&2
+            exit 1
+          fi
+          target_uri="${service_url%/}/session-renew"
+          job_name="${CLOUD_RUN_SERVICE}-session-renew-scheduler"
+          location="${CLOUD_SCHEDULER_LOCATION}"
+
+          if gcloud scheduler jobs describe "${job_name}" \
+            --project="${GCP_PROJECT_ID}" \
+            --location="${location}" >/dev/null 2>&1; then
+            gcloud scheduler jobs update http "${job_name}" \
+              --project="${GCP_PROJECT_ID}" \
+              --location="${location}" \
+              --uri="${target_uri}" \
+              --http-method=POST \
+              --oidc-service-account-email="${GCP_SCHEDULER_SERVICE_ACCOUNT}" \
+              --oidc-token-audience="${service_url}" \
+              --attempt-deadline=600s \
+              --quiet
+          else
+            gcloud scheduler jobs create http "${job_name}" \
+              --project="${GCP_PROJECT_ID}" \
+              --location="${location}" \
+              --uri="${target_uri}" \
+              --http-method=POST \
+              --oidc-service-account-email="${GCP_SCHEDULER_SERVICE_ACCOUNT}" \
+              --oidc-token-audience="${service_url}" \
+              --schedule="0 0 1 1 *" \
+              --time-zone="UTC" \
+              --attempt-deadline=600s \
+              --quiet
+            gcloud scheduler jobs pause "${job_name}" \
+              --project="${GCP_PROJECT_ID}" \
+              --location="${location}" \
+              --quiet
+          fi
+
+          gcloud scheduler jobs run "${job_name}" \
+            --project="${GCP_PROJECT_ID}" \
+            --location="${location}" \
+            --quiet
+          echo "Triggered read-only /session-renew via ${job_name}."
