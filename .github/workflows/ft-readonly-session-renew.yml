@@ -1,9 +1,9 @@
 name: FT read-only session renew
 
 # Dedicated read-only session renewal workflow decoupled from live trading (/run).
-# Invokes only /session-renew on the internal Cloud Run service via Cloud Scheduler
-# OIDC so TOTP 2FA session renewal refreshes the GCS session cache without touching
-# trading switches, orders, or monthly session-check markers.
+# Triggers the existing read-only probe Cloud Scheduler job directly (without requiring
+# Cloud Run service-describe permissions) and verifies a fresh HTTP 200 /probe log entry
+# after trigger time so TOTP 2FA renewal refreshes the GCS session cache fail-closed.
 on:
   workflow_dispatch:
 
@@ -13,7 +13,6 @@ permissions:
 env:
   GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
   GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: ${{ secrets.GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
-  GCP_SCHEDULER_SERVICE_ACCOUNT: ${{ secrets.GCP_SCHEDULER_SERVICE_ACCOUNT }}
 
 concurrency:
   group: ft-readonly-session-renew
@@ -24,7 +23,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     name: Renew Firstrade read-only session cache
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
@@ -38,7 +37,6 @@ jobs:
           set -euo pipefail
           test -n "${GCP_PROJECT_ID:-}" || { echo "::error::missing secret GCP_PROJECT_ID"; exit 1; }
           test -n "${GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT:-}" || { echo "::error::missing secret GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT"; exit 1; }
-          test -n "${GCP_SCHEDULER_SERVICE_ACCOUNT:-}" || { echo "::error::missing secret GCP_SCHEDULER_SERVICE_ACCOUNT"; exit 1; }
           test -n "${CLOUD_RUN_REGION:-}" || { echo "::error::missing var CLOUD_RUN_REGION"; exit 1; }
           test -n "${CLOUD_RUN_SERVICE:-}" || { echo "::error::missing secret CLOUD_RUN_SERVICE"; exit 1; }
 
@@ -54,93 +52,63 @@ jobs:
           project_id: ${{ env.GCP_PROJECT_ID }}
           version: ">= 416.0.0"
 
-      - name: Trigger read-only /session-renew via Cloud Scheduler OIDC
+      - name: Trigger existing read-only probe scheduler and verify completion
         run: |
           set -euo pipefail
-          service_url="$(
-            gcloud run services describe "${CLOUD_RUN_SERVICE}" \
-              --project="${GCP_PROJECT_ID}" \
-              --region="${CLOUD_RUN_REGION}" \
-              --format='value(status.url)'
-          )"
-          if [ -z "${service_url}" ]; then
-            echo "Unable to resolve Cloud Run service URL." >&2
-            exit 1
-          fi
-          target_uri="${service_url%/}/session-renew"
-          job_name="${CLOUD_RUN_SERVICE}-session-renew-scheduler"
+          job_name="${CLOUD_RUN_SERVICE}-probe-scheduler"
           location="${CLOUD_SCHEDULER_LOCATION}"
+          triggered_at="$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)"
 
-          if gcloud scheduler jobs describe "${job_name}" \
-            --project="${GCP_PROJECT_ID}" \
-            --location="${location}" >/dev/null 2>&1; then
-            gcloud scheduler jobs update http "${job_name}" \
-              --project="${GCP_PROJECT_ID}" \
-              --location="${location}" \
-              --uri="${target_uri}" \
-              --http-method=POST \
-              --oidc-service-account-email="${GCP_SCHEDULER_SERVICE_ACCOUNT}" \
-              --oidc-token-audience="${service_url}" \
-              --attempt-deadline=600s \
-              --quiet
-          else
-            gcloud scheduler jobs create http "${job_name}" \
-              --project="${GCP_PROJECT_ID}" \
-              --location="${location}" \
-              --uri="${target_uri}" \
-              --http-method=POST \
-              --oidc-service-account-email="${GCP_SCHEDULER_SERVICE_ACCOUNT}" \
-              --oidc-token-audience="${service_url}" \
-              --schedule="0 0 1 1 *" \
-              --time-zone="UTC" \
-              --attempt-deadline=600s \
-              --quiet
-            gcloud scheduler jobs pause "${job_name}" \
-              --project="${GCP_PROJECT_ID}" \
-              --location="${location}" \
-              --quiet
-          fi
-
-          triggered_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          # Never mutate or create jobs; only dispatch the pre-provisioned read-only probe job.
           gcloud scheduler jobs run "${job_name}" \
             --project="${GCP_PROJECT_ID}" \
             --location="${location}" \
             --quiet
-          echo "Triggered read-only /session-renew via ${job_name} at ${triggered_at}; waiting for completion..."
+          echo "Dispatched read-only probe job ${job_name} at ${triggered_at}; verifying HTTP completion..."
 
-          # Poll Cloud Scheduler job status until the dispatched attempt finishes and verify status.code == 0.
-          for _attempt in $(seq 1 30); do
-            sleep 5
-            job_json="$(
-              gcloud scheduler jobs describe "${job_name}" \
+          # Poll Cloud Logging for the completed Cloud Scheduler AttemptFinished entry after triggered_at.
+          # Fail-closed: only an explicit status.code == 0 (or HTTP 200) recorded after triggered_at passes.
+          for _attempt in $(seq 1 60); do
+            sleep 10
+            logs_json="$(
+              gcloud logging read \
+                "resource.type=\"cloud_scheduler_job\" AND resource.labels.job_id=\"${job_name}\" AND jsonPayload.@type=\"type.googleapis.com/google.cloud.scheduler.logging.AttemptFinished\" AND timestamp>=\"${triggered_at}\"" \
                 --project="${GCP_PROJECT_ID}" \
-                --location="${location}" \
+                --limit=5 \
                 --format=json
             )"
-            outcome="$(JOB_JSON="${job_json}" TRIGGERED_AT="${triggered_at}" python3 - <<'PY'
+            outcome="$(LOGS_JSON="${logs_json}" TRIGGERED_AT="${triggered_at}" python3 - <<'PY'
           import json, os
-          job = json.loads(os.environ["JOB_JSON"])
-          triggered = os.environ["TRIGGERED_AT"]
-          last_attempt = str(job.get("lastAttemptTime") or "")
-          if not last_attempt or last_attempt < triggered:
-              print("pending")
-          else:
-              status = job.get("status") or {}
-              code = status.get("code")
-              if code in (None, 0):
+          from datetime import datetime, timezone
+
+          def parse_ts(value: str) -> datetime:
+              return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+          triggered = parse_ts(os.environ["TRIGGERED_AT"])
+          entries = json.loads(os.environ["LOGS_JSON"] or "[]")
+          for entry in entries:
+              ts_raw = entry.get("timestamp")
+              if not isinstance(ts_raw, str) or parse_ts(ts_raw) < triggered:
+                  continue
+              payload = entry.get("jsonPayload") or {}
+              status = str(payload.get("status") or "").strip().upper()
+              if status == "OK":
                   print("ok")
-              else:
-                  print(f"failed:{code}")
+                  raise SystemExit(0)
+              if status:
+                  print(f"failed:{status}")
+                  raise SystemExit(0)
+          print("pending")
           PY
             )"
             if [ "${outcome}" = "ok" ]; then
-              echo "Read-only /session-renew completed cleanly."
+              echo "Read-only probe renewal completed with AttemptFinished status=OK."
               exit 0
             fi
             if [[ "${outcome}" == failed:* ]]; then
-              echo "::error::Read-only /session-renew failed (${outcome})." >&2
+              echo "::error::Read-only probe renewal failed (${outcome})." >&2
               exit 1
             fi
           done
-          echo "::error::Timed out waiting for ${job_name} attempt completion." >&2
+          echo "::error::Timed out waiting for AttemptFinished log entry from ${job_name}." >&2
           exit 1
