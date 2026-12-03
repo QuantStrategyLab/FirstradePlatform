@@ -101,8 +101,46 @@ jobs:
               --quiet
           fi
 
+          triggered_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           gcloud scheduler jobs run "${job_name}" \
             --project="${GCP_PROJECT_ID}" \
             --location="${location}" \
             --quiet
-          echo "Triggered read-only /session-renew via ${job_name}."
+          echo "Triggered read-only /session-renew via ${job_name} at ${triggered_at}; waiting for completion..."
+
+          # Poll Cloud Scheduler job status until the dispatched attempt finishes and verify status.code == 0.
+          for _attempt in $(seq 1 30); do
+            sleep 5
+            job_json="$(
+              gcloud scheduler jobs describe "${job_name}" \
+                --project="${GCP_PROJECT_ID}" \
+                --location="${location}" \
+                --format=json
+            )"
+            outcome="$(JOB_JSON="${job_json}" TRIGGERED_AT="${triggered_at}" python3 - <<'PY'
+          import json, os
+          job = json.loads(os.environ["JOB_JSON"])
+          triggered = os.environ["TRIGGERED_AT"]
+          last_attempt = str(job.get("lastAttemptTime") or "")
+          if not last_attempt or last_attempt < triggered:
+              print("pending")
+          else:
+              status = job.get("status") or {}
+              code = status.get("code")
+              if code in (None, 0):
+                  print("ok")
+              else:
+                  print(f"failed:{code}")
+          PY
+            )"
+            if [ "${outcome}" = "ok" ]; then
+              echo "Read-only /session-renew completed cleanly."
+              exit 0
+            fi
+            if [[ "${outcome}" == failed:* ]]; then
+              echo "::error::Read-only /session-renew failed (${outcome})." >&2
+              exit 1
+            fi
+          done
+          echo "::error::Timed out waiting for ${job_name} attempt completion." >&2
+          exit 1
