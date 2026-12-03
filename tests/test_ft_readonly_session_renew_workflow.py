@@ -119,11 +119,21 @@ def test_evaluate_attempt_finished_logs_outcomes_and_url_correlation() -> None:
         triggered,
     ) == "failed:unexpected_target_url"
 
-    # Failure codes and newest timestamp precedence
+    # Failure codes and newest timestamp precedence (missing url fails closed)
+    assert evaluate_attempt_finished_logs(
+        [{"timestamp": "2026-12-03T16:10:05Z", "jsonPayload": {"status": 200}}],
+        triggered,
+    ) == "failed:unexpected_target_url"
     assert evaluate_attempt_finished_logs(
         [
-            {"timestamp": "2026-12-03T16:10:05Z", "jsonPayload": {"status": 200}},
-            {"timestamp": "2026-12-03T16:10:15Z", "jsonPayload": {"status": 503}},
+            {
+                "timestamp": "2026-12-03T16:10:05Z",
+                "jsonPayload": {"status": 200, "url": "https://ft-service.example.run.app/session-renew"},
+            },
+            {
+                "timestamp": "2026-12-03T16:10:15Z",
+                "jsonPayload": {"status": 503, "url": "https://ft-service.example.run.app/session-renew"},
+            },
         ],
         triggered,
     ) == "failed:503"
@@ -139,9 +149,17 @@ def test_verify_session_cache_renewed_requires_real_generation_or_time_advance()
         }
     ]
 
-    # Unchanged object fails closed (2xx scheduler response alone is NOT proof of renewal)
+    # Unchanged object or generation change with stale updated timestamp fails closed
     assert verify_session_cache_renewed(before, before, triggered) is False
     assert verify_session_cache_renewed(before, [], triggered) is False
+    stale_gen = [
+        {
+            "name": "firstrade-platform/sessions/default.json",
+            "generation": "1002",
+            "updated": "2026-12-03T16:09:59Z",
+        }
+    ]
+    assert verify_session_cache_renewed(before, stale_gen, triggered) is False
 
     # Generation changed -> renewed
     after_gen = [

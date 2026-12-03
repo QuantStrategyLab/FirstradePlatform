@@ -79,8 +79,29 @@ jobs:
           )"
           JOB_JSON="${job_json}" python3 scripts/verify_probe_renewal_log.py validate-job
 
+          list_cache_metadata() {
+            local out err_file rc
+            err_file="$(mktemp)"
+            set +e
+            out="$(gcloud storage objects list "${cache_prefix}" --format=json 2>"${err_file}")"
+            rc=$?
+            set -e
+            if [ "${rc}" -ne 0 ]; then
+              if grep -qiE "matched no objects|not found" "${err_file}"; then
+                rm -f "${err_file}"
+                echo "[]"
+                return 0
+              fi
+              echo "::error::Failed to list GCS session-cache metadata (${cache_prefix}): $(cat "${err_file}")" >&2
+              rm -f "${err_file}"
+              return 1
+            fi
+            rm -f "${err_file}"
+            printf '%s\n' "${out}"
+          }
+
           # 2. Snapshot GCS session-cache object metadata (generation/updated) BEFORE dispatch.
-          before_cache_json="$(gcloud storage objects list "${cache_prefix}" --format=json 2>/dev/null || echo '[]')"
+          before_cache_json="$(list_cache_metadata)"
           triggered_at="$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)"
 
           # 3. Never mutate or create jobs; only dispatch the verified read-only scheduler job.
@@ -107,7 +128,7 @@ jobs:
             eval_rc=$?
             set -e
             if [ "${eval_rc}" -eq 0 ] && [ "${outcome}" = "ok" ]; then
-              after_cache_json="$(gcloud storage objects list "${cache_prefix}" --format=json 2>/dev/null || echo '[]')"
+              after_cache_json="$(list_cache_metadata)"
               BEFORE_CACHE_JSON="${before_cache_json}" \
                 AFTER_CACHE_JSON="${after_cache_json}" \
                 TRIGGERED_AT="${triggered_at}" \

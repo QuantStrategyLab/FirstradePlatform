@@ -48,6 +48,7 @@ def validate_session_renew_scheduler_job(
     if (
         parsed.scheme != "https"
         or not parsed.hostname
+        or not parsed.hostname.endswith(".run.app")
         or parsed.username is not None
         or parsed.password is not None
         or parsed.query
@@ -58,20 +59,36 @@ def validate_session_renew_scheduler_job(
     method = str(http_target.get("httpMethod") or "POST").upper()
     if method != "POST":
         raise ValueError(f"scheduler_http_method_invalid:{method}")
+    if http_target.get("body"):
+        raise ValueError("scheduler_unexpected_body")
     oidc = http_target.get("oidcToken")
     if not isinstance(oidc, dict):
         raise ValueError("scheduler_oidc_missing")
     sa_email = oidc.get("serviceAccountEmail")
     if not isinstance(sa_email, str) or not sa_email.strip() or "@" not in sa_email:
         raise ValueError("scheduler_oidc_service_account_invalid")
+    audience = oidc.get("audience")
+    if audience is not None:
+        if not isinstance(audience, str) or not audience.strip():
+            raise ValueError("scheduler_oidc_audience_invalid")
+        aud_parsed = urlsplit(audience.strip())
+        if aud_parsed.scheme != "https" or aud_parsed.hostname != parsed.hostname:
+            raise ValueError("scheduler_oidc_audience_mismatch")
 
 
 def _entry_matches_expected_path(payload: dict[str, Any], expected_path: str) -> bool:
     raw_url = payload.get("url")
     if not isinstance(raw_url, str) or not raw_url.strip():
-        return True
+        return False
     parsed = urlsplit(raw_url.strip())
-    return parsed.path == expected_path
+    return (
+        parsed.scheme == "https"
+        and bool(parsed.hostname)
+        and parsed.hostname.endswith(".run.app")
+        and not parsed.query
+        and not parsed.fragment
+        and parsed.path == expected_path
+    )
 
 
 def evaluate_attempt_finished_logs(
@@ -148,17 +165,15 @@ def verify_session_cache_renewed(
     if not after_map:
         return False
     for name, (after_gen, after_updated) in after_map.items():
+        if after_updated is None or after_updated < triggered:
+            continue
         if name not in before_map:
-            if after_updated is None or after_updated >= triggered:
+            if after_gen:
                 return True
             continue
         before_gen, before_updated = before_map[name]
         gen_changed = bool(after_gen) and after_gen != before_gen
-        time_advanced = (
-            after_updated is not None
-            and after_updated >= triggered
-            and (before_updated is None or after_updated > before_updated)
-        )
+        time_advanced = before_updated is None or after_updated > before_updated
         if gen_changed or time_advanced:
             return True
     return False
