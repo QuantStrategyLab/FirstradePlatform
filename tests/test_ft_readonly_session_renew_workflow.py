@@ -90,6 +90,17 @@ def test_evaluate_attempt_finished_logs_outcomes_and_url_correlation() -> None:
     ) == "pending"
     assert evaluate_attempt_finished_logs([], triggered) == "pending"
 
+    # Proto3 omits default status=OK on successful AttemptFinished when URL matches /session-renew
+    assert evaluate_attempt_finished_logs(
+        [
+            {
+                "timestamp": "2026-12-03T16:10:05.123456789Z",
+                "jsonPayload": {"url": "https://ft-service.example.run.app/session-renew"},
+            }
+        ],
+        triggered,
+    ) == "ok"
+
     # Success codes with matching /session-renew URL
     for ok_status in ("OK", 0, 200, "200"):
         assert evaluate_attempt_finished_logs(

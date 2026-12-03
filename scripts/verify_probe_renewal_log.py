@@ -115,12 +115,15 @@ def evaluate_attempt_finished_logs(
     candidates.sort(key=lambda pair: pair[0], reverse=True)
     for _dt, entry in candidates:
         payload = entry.get("jsonPayload")
-        if not isinstance(payload, dict) or "status" not in payload:
+        if not isinstance(payload, dict):
             continue
         if not _entry_matches_expected_path(payload, expected_path):
             return "failed:unexpected_target_url"
+        # Cloud Scheduler AttemptFinished omits proto3 default status (0 / OK) on HTTP 2xx.
+        if "status" not in payload or payload["status"] is None:
+            return "ok"
         raw_status = payload["status"]
-        if raw_status is None or isinstance(raw_status, bool):
+        if isinstance(raw_status, bool):
             continue
         if isinstance(raw_status, int):
             return "ok" if raw_status == 0 or 200 <= raw_status < 300 else f"failed:{raw_status}"
