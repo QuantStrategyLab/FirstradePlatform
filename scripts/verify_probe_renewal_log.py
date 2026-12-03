@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import sys
 from datetime import datetime, timezone
 from typing import Any
 
@@ -24,8 +23,9 @@ def parse_rfc3339_utc(value: str) -> datetime:
 
 
 def evaluate_attempt_finished_logs(entries: list[dict[str, Any]], triggered_at: str) -> str:
-    """Return 'ok', 'pending', or 'failed:<status>' for entries at/after triggered_at."""
+    """Return 'ok', 'pending', or 'failed:<status>' for the newest entry at/after triggered_at."""
     triggered = parse_rfc3339_utc(triggered_at)
+    candidates: list[tuple[datetime, dict[str, Any]]] = []
     for entry in entries:
         if not isinstance(entry, dict):
             continue
@@ -33,10 +33,13 @@ def evaluate_attempt_finished_logs(entries: list[dict[str, Any]], triggered_at: 
         if not isinstance(ts_raw, str):
             continue
         try:
-            if parse_rfc3339_utc(ts_raw) < triggered:
-                continue
+            dt = parse_rfc3339_utc(ts_raw)
         except ValueError:
             continue
+        if dt >= triggered:
+            candidates.append((dt, entry))
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+    for _dt, entry in candidates:
         payload = entry.get("jsonPayload")
         if not isinstance(payload, dict) or "status" not in payload:
             continue

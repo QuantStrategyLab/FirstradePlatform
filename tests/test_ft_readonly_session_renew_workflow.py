@@ -62,3 +62,12 @@ def test_evaluate_attempt_finished_logs_outcomes() -> None:
         [{"timestamp": "2026-12-03T16:10:05Z", "jsonPayload": {"status": "UNAVAILABLE"}}],
         triggered,
     ) == "failed:UNAVAILABLE"
+
+    # Newest timestamp wins when multiple entries exist
+    assert evaluate_attempt_finished_logs(
+        [
+            {"timestamp": "2026-12-03T16:10:05Z", "jsonPayload": {"status": 200}},
+            {"timestamp": "2026-12-03T16:10:15Z", "jsonPayload": {"status": 503}},
+        ],
+        triggered,
+    ) == "failed:503"

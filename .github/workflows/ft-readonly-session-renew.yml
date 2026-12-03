@@ -36,11 +36,13 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Preflight required configuration
+        env:
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
         run: |
           set -euo pipefail
           test -n "${GCP_PROJECT_ID:-}" || { echo "::error::missing secret GCP_PROJECT_ID"; exit 1; }
           test -n "${GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT:-}" || { echo "::error::missing secret GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT"; exit 1; }
-          test -n "${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}" || { echo "::error::missing secret GCP_WORKLOAD_IDENTITY_PROVIDER"; exit 1; }
+          test -n "${GCP_WORKLOAD_IDENTITY_PROVIDER:-}" || { echo "::error::missing secret GCP_WORKLOAD_IDENTITY_PROVIDER"; exit 1; }
           test -n "${CLOUD_RUN_REGION:-}" || { echo "::error::missing var CLOUD_RUN_REGION"; exit 1; }
           test -n "${CLOUD_RUN_SERVICE:-}" || { echo "::error::missing secret CLOUD_RUN_SERVICE"; exit 1; }
 
@@ -76,6 +78,7 @@ jobs:
               gcloud logging read \
                 "resource.type=\"cloud_scheduler_job\" AND resource.labels.job_id=\"${job_name}\" AND jsonPayload.\"@type\"=\"type.googleapis.com/google.cloud.scheduler.logging.AttemptFinished\" AND timestamp>=\"${triggered_at}\"" \
                 --project="${GCP_PROJECT_ID}" \
+                --order=desc \
                 --limit=5 \
                 --format=json
             )"
