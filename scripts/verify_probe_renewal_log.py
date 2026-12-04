@@ -115,18 +115,37 @@ def evaluate_attempt_finished_logs(
     candidates.sort(key=lambda pair: pair[0], reverse=True)
     for _dt, entry in candidates:
         payload = entry.get("jsonPayload")
-        if not isinstance(payload, dict) or "status" not in payload:
+        if not isinstance(payload, dict):
+            continue
+        payload_type = payload.get("@type")
+        is_attempt_finished = isinstance(payload_type, str) and payload_type.endswith("AttemptFinished")
+        if payload_type is not None and not is_attempt_finished:
+            continue
+        raw_status = payload.get("status")
+        status_omitted_or_empty = (
+            raw_status is None
+            or (isinstance(raw_status, str) and not raw_status.strip())
+            or (isinstance(raw_status, dict) and (not raw_status or raw_status.get("code") == 0))
+        )
+        # Skip status-less entries that lack an explicit AttemptFinished @type before URL checks.
+        if status_omitted_or_empty and not is_attempt_finished:
             continue
         if not _entry_matches_expected_path(payload, expected_path):
             return "failed:unexpected_target_url"
-        raw_status = payload["status"]
-        if raw_status is None or isinstance(raw_status, bool):
+        # Cloud Scheduler AttemptFinished omits proto3 default status (0 / OK) on HTTP 2xx,
+        # or serializes it as null / "" / {} / {"code": 0}.
+        if status_omitted_or_empty:
+            return "ok"
+        if isinstance(raw_status, bool):
             continue
+        if isinstance(raw_status, dict):
+            code = raw_status.get("code")
+            if isinstance(code, int) and not isinstance(code, bool):
+                return "ok" if code == 0 or 200 <= code < 300 else f"failed:{code}"
+            return f"failed:{raw_status}"
         if isinstance(raw_status, int):
             return "ok" if raw_status == 0 or 200 <= raw_status < 300 else f"failed:{raw_status}"
         text = str(raw_status).strip().upper()
-        if not text:
-            continue
         if text == "OK" or (text.isdigit() and (int(text) == 0 or 200 <= int(text) < 300)):
             return "ok"
         return f"failed:{text}"
