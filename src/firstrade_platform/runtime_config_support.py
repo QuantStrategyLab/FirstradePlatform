@@ -4,10 +4,7 @@ import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Mapping
-
-if TYPE_CHECKING:
-    pass
+from typing import Any, Callable, Mapping
 
 from quant_platform_kit.common.runtime_config import (
     resolve_bool_value,
