@@ -175,6 +175,64 @@ def test_same_run_observation_conflict_never_overwrites_prior_candidate():
     assert sent == ["coverage"]
 
 
+@pytest.mark.parametrize("prior_counts,report_counts", [
+    ({}, None),
+    (None, {}),
+    ({}, {}),
+    (None, None),
+])
+def test_same_run_empty_routine_observation_counts_are_symmetric(prior_counts, report_counts):
+    now, result, report, env = fixtures()
+    reports = []
+    for counts in (prior_counts, report_counts):
+        current = copy.deepcopy(report)
+        if counts is None:
+            current["summary"].pop("routine_observation_counts", None)
+        else:
+            current["summary"]["routine_observation_counts"] = counts
+        reports.append(current)
+    store, sent = MemoryStore(), []
+    outcomes = [
+        unified.notify_cycle(current, result, settings=SimpleNamespace(), env=env, now=now, store=store,
+            send=lambda: sent.append("routine"), send_failure=lambda: sent.append("coverage") or True)
+        for current in reports
+    ]
+    assert [outcome["candidate_persisted"] for outcome in outcomes] == [True, True]
+    assert sent == []
+    payload = next(value for _, value in store.values.values() if "runs" in value)
+    row = payload["runs"][0]
+    expected = None if prior_counts is None and report_counts is None else {}
+    assert row.get("routine_observation_counts") == expected
+    assert row.get("reason_code") != "candidate_source_conflict"
+
+
+@pytest.mark.parametrize("prior_counts,report_counts", [
+    ({"watch": 1}, {"watch": 2}),
+    ({"watch": 1}, None),
+    (None, {"watch": 1}),
+])
+def test_same_run_non_empty_observation_conflicts_stay_fail_closed(prior_counts, report_counts):
+    now, result, report, env = fixtures()
+    reports = []
+    for counts in (prior_counts, report_counts):
+        current = copy.deepcopy(report)
+        if counts is None:
+            current["summary"].pop("routine_observation_counts", None)
+        else:
+            current["summary"]["routine_observation_counts"] = counts
+        reports.append(current)
+    store, sent = MemoryStore(), []
+    first = unified.notify_cycle(reports[0], result, settings=SimpleNamespace(), env=env, now=now, store=store,
+        send=lambda: sent.append("routine"), send_failure=lambda: sent.append("coverage") or True)
+    assert first["candidate_persisted"] is True
+    second = unified.notify_cycle(reports[1], result, settings=SimpleNamespace(), env=env, now=now, store=store,
+        send=lambda: sent.append("routine"), send_failure=lambda: sent.append("coverage") or True)
+    assert second["candidate_persisted"] is False
+    payload = next(value for _, value in store.values.values() if "runs" in value)
+    assert payload["runs"][0].get("routine_observation_counts") == prior_counts
+    assert sent == ["coverage"]
+
+
 @pytest.mark.parametrize("locale,expected", [("zh", "通知候选未能确认写入"),
                                               ("en", "Notification candidate storage could not be confirmed")])
 def test_coverage_error_is_localized_without_trade_details(locale, expected):
@@ -423,3 +481,18 @@ def test_healthy_heartbeat_storage_failure_uses_only_coverage_error(locale, monk
     assert outcome["failed"] is True
     assert sent == [unified.alert_text("candidate_write_failure", locale)]
     assert "private" not in sent[0]
+
+
+def test_omitted_routine_observation_counts_on_both_sides_does_not_fabricate_empty_map():
+    now, result, report, env = fixtures()
+    first = copy.deepcopy(report)
+    first["summary"].pop("routine_observation_counts", None)
+    second = copy.deepcopy(first)
+    second_result = {**result, "ok": False, "error": "synthetic_mismatch"}
+    store, sent = MemoryStore(), []
+    unified.notify_cycle(first, result, settings=SimpleNamespace(), env=env, now=now, store=store,
+        send=lambda: sent.append("routine"), send_failure=lambda: sent.append("coverage") or True)
+    unified.notify_cycle(second, second_result, settings=SimpleNamespace(), env=env, now=now, store=store,
+        send=lambda: sent.append("alert"), send_failure=lambda: sent.append("coverage") or True)
+    payload = next(value for _, value in store.values.values() if "runs" in value)
+    assert "routine_observation_counts" not in payload["runs"][0]

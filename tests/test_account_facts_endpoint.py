@@ -28,7 +28,8 @@ def test_cached_failure_logs_correlate_without_changing_response(monkeypatch, ca
         "/account-facts-sync", headers={"Authorization": "Bearer synthetic-facts-token",
                                         "X-Cloud-Trace-Context": trace_id + "/123;o=1"})
     assert response.status_code == 503
-    assert response.json == {"ok": False, "error": "readonly_client_unavailable"}
+    assert response.json == {"ok": False, "error": "readonly_client_unavailable",
+                             "reason_code": "read_http_error"}
     line = capsys.readouterr().out.strip()
     payload = json.loads(line)
     assert payload["recovery_action"] == "manual_session_renewal_required"
@@ -68,10 +69,30 @@ def test_cached_failure_requires_separate_manual_auth_flow(
     response = main.app.test_client().post("/account-facts-sync", headers={
         "Authorization": "Bearer synthetic-facts-token"})
     assert response.status_code == 503
-    assert response.json == {"ok": False, "error": "readonly_client_unavailable"}
+    assert response.json == {"ok": False, "error": "readonly_client_unavailable",
+                             "reason_code": reason}
     assert calls == ["cached_read"]
     record = json.loads(capsys.readouterr().out)
     assert (record.get("recovery_action") == "manual_session_renewal_required") is renewal
+
+
+def test_unlisted_cached_failure_reason_is_redacted(monkeypatch, capsys):
+    _configure(monkeypatch)
+    exc = FirstradeCachedSessionError.__new__(FirstradeCachedSessionError)
+    exc.reason_code = "private-provider-detail"
+    exc.stage = "cache"
+    exc.http_status = None
+    def failed_client():
+        raise exc
+    monkeypatch.setattr(main, "READ_ONLY_ACCOUNT_FACTS_CLIENT_BUILDER", failed_client)
+    response = main.app.test_client().post("/account-facts-sync", headers={
+        "Authorization": "Bearer synthetic-facts-token"})
+    assert response.status_code == 503
+    assert response.json == {"ok": False, "error": "readonly_client_unavailable",
+                             "reason_code": "client_unavailable"}
+    output = capsys.readouterr().out
+    assert "private-provider-detail" not in output
+    assert json.loads(output)["reason"] == "unknown"
 
 
 @pytest.mark.parametrize("header,project", [(None, "example-project"), ("bad", "example-project"),
@@ -505,3 +526,26 @@ def test_sync_reads_positions_only_with_explicit_currency_configuration(monkeypa
     assert posted[0]["broker_reported_positions"][0]["currency_source"] == "configured"
     assert client.closed is True
     assert "SYNTH" not in response.get_data(as_text=True)
+
+
+def test_wrapped_cached_session_error_preserves_allowlisted_reason_code(monkeypatch):
+    _configure(monkeypatch)
+    client = FakeClient()
+    monkeypatch.setattr(main, "READ_ONLY_ACCOUNT_FACTS_CLIENT_BUILDER", lambda: client)
+
+    def fail_collect(*_args, **_kwargs):
+        try:
+            raise FirstradeCachedSessionError("read_timeout")
+        except FirstradeCachedSessionError:
+            raise AccountFactsUnavailable("balances_unavailable") from None
+
+    monkeypatch.setattr(main, "collect_firstrade_account_facts", fail_collect)
+    response = main.app.test_client().post(
+        "/account-facts-sync", headers={"Authorization": "Bearer synthetic-facts-token"}
+    )
+    assert response.status_code == 503
+    assert response.get_json() == {
+        "ok": False,
+        "error": "balances_unavailable",
+        "reason_code": "read_timeout",
+    }
