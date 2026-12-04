@@ -72,7 +72,6 @@ max-complexity = 15
 "src/firstrade_platform/notifications/digest_snapshot/digest_archive.py" = ["C901"]
 "src/firstrade_platform/notifications/telegram.py" = ["C901", "F401"]
 "src/firstrade_platform/notifications/unified.py" = ["B007", "B023", "C901"]
-"src/firstrade_platform/runtime_config_support.py" = ["F821"]
 "tests/**" = ["E402", "B007", "B023", "B905", "C901", "F401", "F841"]
 
 

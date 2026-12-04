@@ -8,3 +8,4 @@ source_modules =
     firstrade_platform.application
 forbidden_modules =
     firstrade_platform.entrypoints
+    firstrade_platform.main
