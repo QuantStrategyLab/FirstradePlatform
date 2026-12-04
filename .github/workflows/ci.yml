@@ -167,7 +167,7 @@ jobs:
           uv run --no-sync ruff check --exclude external .
 
       - name: Run import-linter architecture contract
-        run: PYTHONPATH=src uv run --no-sync --with import-linter==2.17 lint-imports
+        run: PYTHONPATH=src uv run --no-sync lint-imports
 
       - name: Check QPK pin consistency
         run: |
