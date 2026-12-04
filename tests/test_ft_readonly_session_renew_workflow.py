@@ -90,6 +90,101 @@ def test_evaluate_attempt_finished_logs_outcomes_and_url_correlation() -> None:
     ) == "pending"
     assert evaluate_attempt_finished_logs([], triggered) == "pending"
 
+    # Proto3 omits default status=OK (or serializes null / "" / {} / {"code": 0}) on terminal
+    # AttemptFinished using the exact @type filtered by ft-readonly-session-renew.yml.
+    attempt_finished_type = "type.googleapis.com/google.cloud.scheduler.logging.AttemptFinished"
+    attempt_started_type = "type.googleapis.com/google.cloud.scheduler.logging.AttemptStarted"
+    assert attempt_finished_type in WORKFLOW_PATH.read_text(encoding="utf-8")
+    for omitted_payload in (
+        {
+            "@type": attempt_finished_type,
+            "jobName": "projects/example/locations/us-central1/jobs/ft-session-renew-scheduler",
+            "targetType": "HTTP",
+            "url": "https://ft-service.example.run.app/session-renew",
+        },
+        {"@type": attempt_finished_type, "status": None, "url": "https://ft-service.example.run.app/session-renew"},
+        {"@type": attempt_finished_type, "status": "", "url": "https://ft-service.example.run.app/session-renew"},
+        {"@type": attempt_finished_type, "status": {}, "url": "https://ft-service.example.run.app/session-renew"},
+        {"@type": attempt_finished_type, "status": {"code": 0}, "url": "https://ft-service.example.run.app/session-renew"},
+    ):
+        assert evaluate_attempt_finished_logs(
+            [{"timestamp": "2026-12-03T16:10:05.123456789Z", "jsonPayload": omitted_payload}],
+            triggered,
+        ) == "ok"
+
+    # Non-zero google.rpc.Status dict fails closed
+    assert evaluate_attempt_finished_logs(
+        [
+            {
+                "timestamp": "2026-12-03T16:10:05Z",
+                "jsonPayload": {
+                    "@type": attempt_finished_type,
+                    "status": {"code": 13},
+                    "url": "https://ft-service.example.run.app/session-renew",
+                },
+            }
+        ],
+        triggered,
+    ) == "failed:13"
+
+    # Unrelated status-less entries without @type (even without matching URL) are ignored -> pending
+    assert evaluate_attempt_finished_logs(
+        [
+            {
+                "timestamp": "2026-12-03T16:10:05.123456789Z",
+                "jsonPayload": {"url": "https://unrelated.example.invalid/other"},
+            }
+        ],
+        triggered,
+    ) == "pending"
+
+    # Missing @type with omitted status fails closed to pending (never trusts absence of evidence)
+    assert evaluate_attempt_finished_logs(
+        [
+            {
+                "timestamp": "2026-12-03T16:10:05.123456789Z",
+                "jsonPayload": {"url": "https://ft-service.example.run.app/session-renew"},
+            }
+        ],
+        triggered,
+    ) == "pending"
+
+    # Newer non-terminal AttemptStarted entry must be skipped and cannot mask an earlier failed AttemptFinished
+    assert evaluate_attempt_finished_logs(
+        [
+            {
+                "timestamp": "2026-12-03T16:10:05Z",
+                "jsonPayload": {
+                    "@type": attempt_finished_type,
+                    "status": 13,
+                    "url": "https://ft-service.example.run.app/session-renew",
+                },
+            },
+            {
+                "timestamp": "2026-12-03T16:10:15Z",
+                "jsonPayload": {
+                    "@type": attempt_started_type,
+                    "url": "https://ft-service.example.run.app/session-renew",
+                },
+            },
+        ],
+        triggered,
+    ) == "failed:13"
+
+    # AttemptFinished with omitted status but mismatched URL still fails closed
+    assert evaluate_attempt_finished_logs(
+        [
+            {
+                "timestamp": "2026-12-03T16:10:05Z",
+                "jsonPayload": {
+                    "@type": attempt_finished_type,
+                    "url": "https://ft-service.example.run.app/run",
+                },
+            }
+        ],
+        triggered,
+    ) == "failed:unexpected_target_url"
+
     # Success codes with matching /session-renew URL
     for ok_status in ("OK", 0, 200, "200"):
         assert evaluate_attempt_finished_logs(
