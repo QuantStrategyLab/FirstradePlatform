@@ -130,6 +130,23 @@ _ACCOUNT_FACTS_LOG_REASONS = frozenset({
 })
 _ACCOUNT_FACTS_LOG_STAGES = frozenset({"cache", "userinfo", "account_list", "account_read", "unclassified"})
 
+# Closed diagnostic vocabulary for the read-only session surface. Only these
+# fixed literals may cross the HTTP boundary; anything else is reported as
+# client_unavailable, never as raw exception text.
+_SAFE_READONLY_SESSION_REASONS = frozenset({
+    "cache_stale", "cache_missing", "cache_tokens_incomplete", "cache_corrupt",
+    "read_timeout", "read_http_error", "session_expired", "auth_rejected",
+    "cache_missing_or_stale", "cache_invalid", "cache_read_failed",
+    "cache_config_error", "read_network_error", "read_invalid_payload",
+    "read_provider_error", "account_data_invalid",
+})
+_READONLY_SESSION_UNAVAILABLE = "client_unavailable"
+
+
+def _safe_readonly_session_reason(exc: object) -> str:
+    reason = getattr(exc, "reason_code", None)
+    return reason if isinstance(reason, str) and reason in _SAFE_READONLY_SESSION_REASONS else _READONLY_SESSION_UNAVAILABLE
+
 
 def _log_account_facts_failure(reason: object, stage: object = "unclassified", http_status: object = None) -> None:
     reason = reason if isinstance(reason, str) and reason in _ACCOUNT_FACTS_LOG_REASONS else "unknown"
@@ -1119,18 +1136,35 @@ def account_facts_sync():
             account_scope=str(runtime_target.account_scope),
         )
     except AccountFactsUnavailable as exc:
-        _log_account_facts_failure(exc.reason_code)
-        return jsonify({"ok": False, "error": exc.reason_code}), 503
+        if exc.__cause__ is not None:
+            cached_cause = exc.__cause__ if isinstance(exc.__cause__, FirstradeCachedSessionError) else None
+        elif not exc.__suppress_context__ and isinstance(exc.__context__, FirstradeCachedSessionError):
+            cached_cause = exc.__context__
+        else:
+            cached_cause = None
+        _log_account_facts_failure(
+            exc.reason_code,
+            cached_cause.stage if cached_cause is not None else "unclassified",
+            cached_cause.http_status if cached_cause is not None else None,
+        )
+        body = {"ok": False, "error": exc.reason_code}
+        if cached_cause is not None:
+            body["reason_code"] = _safe_readonly_session_reason(cached_cause)
+        return jsonify(body), 503
     except AccountFactsPublishError as exc:
         _log_account_facts_failure(exc.reason_code)
         return jsonify({"ok": False, "error": exc.reason_code}), 503
     except FirstradePlatformError as exc:
+        cached_session_error = isinstance(exc, FirstradeCachedSessionError)
         _log_account_facts_failure(
-            exc.reason_code if isinstance(exc, FirstradeCachedSessionError) else "readonly_client_unavailable",
-            exc.stage if isinstance(exc, FirstradeCachedSessionError) else "unclassified",
-            exc.http_status if isinstance(exc, FirstradeCachedSessionError) else None,
+            exc.reason_code if cached_session_error else "readonly_client_unavailable",
+            exc.stage if cached_session_error else "unclassified",
+            exc.http_status if cached_session_error else None,
         )
-        return jsonify({"ok": False, "error": "readonly_client_unavailable"}), 503
+        body = {"ok": False, "error": "readonly_client_unavailable"}
+        if cached_session_error:
+            body["reason_code"] = _safe_readonly_session_reason(exc)
+        return jsonify(body), 503
     except Exception:
         _log_account_facts_failure("account_facts_unavailable")
         return jsonify({"ok": False, "error": "account_facts_unavailable"}), 503
