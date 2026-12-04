@@ -170,7 +170,7 @@ jobs:
         run: |
           set -euo pipefail
           python -m venv "$RUNNER_TEMP/arch-lint"
-          "$RUNNER_TEMP/arch-lint/bin/pip" install --quiet import-linter
+          "$RUNNER_TEMP/arch-lint/bin/pip" install --quiet 'import-linter==2.17'
           PYTHONPATH=src "$RUNNER_TEMP/arch-lint/bin/lint-imports"
 
       - name: Check QPK pin consistency

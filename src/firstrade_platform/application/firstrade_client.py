@@ -44,7 +44,7 @@ def suppress_firstrade_http_debug():
             yield
         finally:
             http.client.HTTPConnection.debuglevel = debuglevel
-            for logger, level in zip(loggers, levels):
+            for logger, level in zip(loggers, levels, strict=False):
                 logger.setLevel(level)
 
 
@@ -817,12 +817,12 @@ class FirstradeBrokerClient:
                             return True, found
                 return False, None
 
-            def execution_number(*candidate_keys: str) -> float | None:
+            def execution_number(*candidate_keys: str, _row: Mapping[str, Any] = row) -> float | None:
                 # Field precedence must not depend on SDK dictionary order.
                 # Explicit zero or invalid execution values must not fall
                 # through to a conflicting, larger alternative.
                 for key in candidate_keys:
-                    present, value = execution_field(row, _sanitize_payload_key(key))
+                    present, value = execution_field(_row, _sanitize_payload_key(key))
                     if present and value is not None:
                         return float_or_none(value)
                 return None
