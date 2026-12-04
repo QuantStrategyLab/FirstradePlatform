@@ -536,8 +536,8 @@ def test_wrapped_cached_session_error_preserves_allowlisted_reason_code(monkeypa
     def fail_collect(*_args, **_kwargs):
         try:
             raise FirstradeCachedSessionError("read_timeout")
-        except FirstradeCachedSessionError:
-            raise AccountFactsUnavailable("balances_unavailable") from None
+        except FirstradeCachedSessionError as exc:
+            raise AccountFactsUnavailable("balances_unavailable") from exc
 
     monkeypatch.setattr(main, "collect_firstrade_account_facts", fail_collect)
     response = main.app.test_client().post(
@@ -549,3 +549,29 @@ def test_wrapped_cached_session_error_preserves_allowlisted_reason_code(monkeypa
         "error": "balances_unavailable",
         "reason_code": "read_timeout",
     }
+
+    def fail_suppressed(*_args, **_kwargs):
+        try:
+            raise FirstradeCachedSessionError("read_timeout")
+        except FirstradeCachedSessionError:
+            raise AccountFactsUnavailable("balances_unavailable") from None
+
+    monkeypatch.setattr(main, "collect_firstrade_account_facts", fail_suppressed)
+    suppressed = main.app.test_client().post(
+        "/account-facts-sync", headers={"Authorization": "Bearer synthetic-facts-token"}
+    )
+    assert suppressed.status_code == 503
+    assert suppressed.get_json() == {"ok": False, "error": "balances_unavailable"}
+
+    def fail_other_cause(*_args, **_kwargs):
+        try:
+            raise FirstradeCachedSessionError("read_timeout")
+        except FirstradeCachedSessionError:
+            raise AccountFactsUnavailable("balances_unavailable") from RuntimeError("other")
+
+    monkeypatch.setattr(main, "collect_firstrade_account_facts", fail_other_cause)
+    other = main.app.test_client().post(
+        "/account-facts-sync", headers={"Authorization": "Bearer synthetic-facts-token"}
+    )
+    assert other.status_code == 503
+    assert other.get_json() == {"ok": False, "error": "balances_unavailable"}

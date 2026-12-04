@@ -496,3 +496,33 @@ def test_omitted_routine_observation_counts_on_both_sides_does_not_fabricate_emp
         send=lambda: sent.append("alert"), send_failure=lambda: sent.append("coverage") or True)
     payload = next(value for _, value in store.values.values() if "runs" in value)
     assert "routine_observation_counts" not in payload["runs"][0]
+
+
+def test_none_vs_omitted_and_empty_vs_nonempty_routine_observation_counts():
+    now, result, report, env = fixtures()
+    omitted = copy.deepcopy(report)
+    omitted["summary"].pop("routine_observation_counts", None)
+    explicit_none = copy.deepcopy(report)
+    explicit_none["summary"]["routine_observation_counts"] = None
+    store, sent = MemoryStore(), []
+    unified.notify_cycle(omitted, result, settings=SimpleNamespace(), env=env, now=now, store=store,
+        send=lambda: sent.append("routine"), send_failure=lambda: sent.append("coverage") or True)
+    unified.notify_cycle(explicit_none, result, settings=SimpleNamespace(), env=env, now=now, store=store,
+        send=lambda: sent.append("routine"), send_failure=lambda: sent.append("coverage") or True)
+    payload = next(value for _, value in store.values.values() if "runs" in value)
+    assert payload["runs"][0].get("reason_code") != "candidate_source_conflict"
+    assert "routine_observation_counts" not in payload["runs"][0]
+
+    for first_counts, second_counts in (({}, {"watch": 1}), ({"watch": 1}, {})):
+        r1 = copy.deepcopy(report)
+        r1["summary"]["routine_observation_counts"] = first_counts
+        r2 = copy.deepcopy(report)
+        r2["summary"]["routine_observation_counts"] = second_counts
+        conflict_store = MemoryStore()
+        unified.notify_cycle(r1, result, settings=SimpleNamespace(), env=env, now=now, store=conflict_store,
+            send=lambda: None, send_failure=lambda: True)
+        conflict_failures = []
+        conflict_outcome = unified.notify_cycle(r2, result, settings=SimpleNamespace(), env=env, now=now, store=conflict_store,
+            send=lambda: None, send_failure=lambda: conflict_failures.append("coverage") or True)
+        assert conflict_outcome["candidate_persisted"] is False
+        assert conflict_failures == ["coverage"]

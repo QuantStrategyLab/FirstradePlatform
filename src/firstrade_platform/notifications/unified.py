@@ -264,12 +264,16 @@ def _merge(store, uri, rows, events, *, idle=None, archive=False, account_snapsh
                 old_counts = old.get("routine_observation_counts")
                 row_counts = row.get("routine_observation_counts")
                 # An explicit empty map and an omitted/None map both mean "no
-                # routine signals observed"; reconcile either direction without
-                # erasing the key. Non-empty differing counts stay fail-closed.
+                # routine signals observed"; reconcile any combination without
+                # fabricating {} when both sides are omitted/None. Non-empty
+                # differing counts stay fail-closed.
                 if old_counts in (None, {}) and row_counts in (None, {}):
                     if old_counts == {} or row_counts == {}:
                         row["routine_observation_counts"] = {}
                         old = {**old, "routine_observation_counts": {}}
+                    else:
+                        row.pop("routine_observation_counts", None)
+                        old = {k: v for k, v in old.items() if k != "routine_observation_counts"}
                 elif old_counts != row_counts:
                     raise ValueError("candidate_plugin_observations_conflict")
                 if old != row:

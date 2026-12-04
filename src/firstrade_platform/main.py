@@ -1136,13 +1136,12 @@ def account_facts_sync():
             account_scope=str(runtime_target.account_scope),
         )
     except AccountFactsUnavailable as exc:
-        cached_cause = (
-            exc.__cause__
-            if isinstance(exc.__cause__, FirstradeCachedSessionError)
-            else exc.__context__
-            if isinstance(exc.__context__, FirstradeCachedSessionError)
-            else None
-        )
+        if exc.__cause__ is not None:
+            cached_cause = exc.__cause__ if isinstance(exc.__cause__, FirstradeCachedSessionError) else None
+        elif not exc.__suppress_context__ and isinstance(exc.__context__, FirstradeCachedSessionError):
+            cached_cause = exc.__context__
+        else:
+            cached_cause = None
         _log_account_facts_failure(
             exc.reason_code,
             cached_cause.stage if cached_cause is not None else "unclassified",
