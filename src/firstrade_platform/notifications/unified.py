@@ -261,14 +261,24 @@ def _merge(store, uri, rows, events, *, idle=None, archive=False, account_snapsh
         for run_id, row in rows.items():
             old = sources.get(run_id)
             if old and old != row:
-                if ("routine_observation_counts" in old) != ("routine_observation_counts" in row) or old.get("routine_observation_counts") != row.get("routine_observation_counts"):
+                old_counts = old.get("routine_observation_counts")
+                row_counts = row.get("routine_observation_counts")
+                # An explicit empty map and an omitted/None map both mean "no
+                # routine signals observed"; reconcile either direction without
+                # erasing the key. Non-empty differing counts stay fail-closed.
+                if old_counts in (None, {}) and row_counts in (None, {}):
+                    if old_counts == {} or row_counts == {}:
+                        row["routine_observation_counts"] = {}
+                        old = {**old, "routine_observation_counts": {}}
+                elif old_counts != row_counts:
                     raise ValueError("candidate_plugin_observations_conflict")
-                # Retain an observed alert or contradictory counts; never erase it
-                # with a later healthy snapshot of the same source run.
-                row = _aggregate([old, row])
-                row.update(cycle_count=1, status="alert", reason_code="candidate_source_conflict")
-                row.update(order_count=None, fill_count=None,
-                    field_status={"order_count": "unknown", "fill_count": "unknown"})
+                if old != row:
+                    # Retain an observed alert or contradictory counts; never erase it
+                    # with a later healthy snapshot of the same source run.
+                    row = _aggregate([old, row])
+                    row.update(cycle_count=1, status="alert", reason_code="candidate_source_conflict")
+                    row.update(order_count=None, fill_count=None,
+                        field_status={"order_count": "unknown", "fill_count": "unknown"})
             sources[run_id] = row
         for key, fact in events.items():
             if key in facts and facts[key] != fact:
