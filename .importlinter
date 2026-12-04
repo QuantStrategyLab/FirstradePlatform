@@ -1,0 +1,10 @@
+[importlinter]
+root_package = firstrade_platform
+
+[importlinter:contract:application_no_entrypoints]
+name = Application must not import entrypoints
+type = forbidden
+source_modules =
+    firstrade_platform.application
+forbidden_modules =
+    firstrade_platform.entrypoints
