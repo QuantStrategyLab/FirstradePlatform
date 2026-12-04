@@ -2,10 +2,12 @@
 root_package = firstrade_platform
 
 [importlinter:contract:application_no_entrypoints]
-name = Application must not import entrypoints
+name = Application and notifications must not import entrypoints or main
 type = forbidden
 source_modules =
     firstrade_platform.application
+    firstrade_platform.notifications
 forbidden_modules =
     firstrade_platform.entrypoints
     firstrade_platform.main
+allow_indirect_imports = false
