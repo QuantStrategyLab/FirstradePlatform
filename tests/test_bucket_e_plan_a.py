@@ -2043,3 +2043,39 @@ def test_plan_a_sync_env_keys_buying_power_cache_and_mid_cycle_halt(monkeypatch,
     assert res.submitted_orders[0]["symbol"] in {"IBIT", "ZZZ"}
     assert res.broker_submission_done is True
     assert res.skipped_orders[0]["reason"] == rebalance_service.CENTRAL_HALT_SKIP_REASON
+
+    # 6. Plan A blocks IBIT sell orders even when IBIT is in allowed_buy_symbols, and sync rejects plan_a_enforced=false.
+    sell_res = execute_value_target_plan(
+        plan={
+            "allocation": {"targets": {"IBIT": 0.0}},
+            "portfolio": {
+                "market_values": {"IBIT": 500.0},
+                "sellable_quantities": {"IBIT": 10.0},
+                "liquid_cash": 0.0,
+                "positions": {},
+            },
+            "execution": {"investable_cash": 0.0, "current_min_trade": 10.0},
+        },
+        market_data_port=_MarketData(),
+        execution_port=_ExecPort(),
+        dry_run_only=True,
+        allow_sell_orders=False,
+        allowed_buy_symbols=("IBIT",),
+    )
+    assert sell_res.submitted_orders == ()
+    assert any(
+        item.get("symbol") == "IBIT"
+        and item.get("side") == "sell"
+        and item.get("reason") == BUCKET_E_PLAN_A_BUY_IBIT_ONLY_REASON
+        for item in sell_res.skipped_orders
+    )
+    from scripts.build_cloud_run_env_sync_plan import _enforce_bucket_e_plan_a_env
+
+    with pytest.raises(ValueError, match="FIRSTRADE_BUCKET_E_PLAN_A_ENFORCED"):
+        _enforce_bucket_e_plan_a_env(
+            service_name="example-bucket-e-svc",
+            env_values={"FIRSTRADE_BUCKET_E_PLAN_A_ENFORCED": "false"},
+        )
+    enforced_env = {}
+    _enforce_bucket_e_plan_a_env(service_name="example-bucket-e-svc", env_values=enforced_env)
+    assert enforced_env["FIRSTRADE_BUCKET_E_PLAN_A_ENFORCED"] == "true"

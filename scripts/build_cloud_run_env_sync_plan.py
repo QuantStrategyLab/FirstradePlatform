@@ -811,6 +811,14 @@ def _enforce_bucket_e_plan_a_env(
     service_name: str,
     env_values: dict[str, str],
 ) -> None:
+    plan_a_enforced = str(env_values.get("FIRSTRADE_BUCKET_E_PLAN_A_ENFORCED") or "").strip().lower()
+    if plan_a_enforced == "false":
+        raise ValueError(
+            f"Target {service_name} cannot disable FIRSTRADE_BUCKET_E_PLAN_A_ENFORCED for "
+            f"{BUCKET_E_PLAN_A_PROFILE}"
+        )
+    env_values["FIRSTRADE_BUCKET_E_PLAN_A_ENFORCED"] = "true"
+
     zscore_exit = str(env_values.get("IBIT_ZSCORE_EXIT_ENABLED") or "").strip().lower()
     if zscore_exit == "true":
         raise ValueError(

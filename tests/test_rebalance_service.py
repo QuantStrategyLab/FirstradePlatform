@@ -1877,7 +1877,7 @@ def test_run_strategy_cycle_blocks_live_ibit_on_central_halt_and_stale_nav(monke
     halted_path.write_text(
         json.dumps(
             {
-                "schema_version": "qsl.central_halt.v1",
+                "schema": "qsl.central_halt.v1",
                 "halted": True,
                 "reason": "risk_halt",
                 "updated_at": fixed_now.isoformat().replace("+00:00", "Z"),
@@ -1889,9 +1889,22 @@ def test_run_strategy_cycle_blocks_live_ibit_on_central_halt_and_stale_nav(monke
     clear_path.write_text(
         json.dumps(
             {
-                "schema_version": "qsl.central_halt.v1",
+                "schema": "qsl.central_halt.v1",
                 "halted": False,
+                "reason": "synthetic-clear",
                 "updated_at": fixed_now.isoformat().replace("+00:00", "Z"),
+            }
+        ),
+        encoding="utf-8",
+    )
+    fresh_nav_path = tmp_path / "fresh_unified_nav.json"
+    fresh_nav_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "qsl.unified_nav.v1",
+                "as_of": fixed_now.isoformat().replace("+00:00", "Z"),
+                "unified_investable_nav_usd": 1000.0,
+                "bucket_e_value_usd": 0.0,
             }
         ),
         encoding="utf-8",
@@ -1942,7 +1955,10 @@ def test_run_strategy_cycle_blocks_live_ibit_on_central_halt_and_stale_nav(monke
         persist_strategy_runs=True,
     )
 
-    for halt_uri, nav_uri in ((str(halted_path), str(stale_nav_path)), (str(clear_path), str(stale_nav_path))):
+    for halt_uri, nav_uri, expect_halted in (
+        (str(halted_path), str(fresh_nav_path), True),
+        (str(clear_path), str(stale_nav_path), False),
+    ):
         client = FakeFirstradeClient(FirstradeCredentials(username="user", password="pass"), live_trading_enabled=True)
         result = run_strategy_cycle(
             runtime_settings=settings,
@@ -1961,3 +1977,4 @@ def test_run_strategy_cycle_blocks_live_ibit_on_central_halt_and_stale_nav(monke
         assert client.orders == []
         assert result["submitted_orders"] == []
         assert result["execution_blocked"] is True
+        assert result["central_halt"]["halted"] is expect_halted
