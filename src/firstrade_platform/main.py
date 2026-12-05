@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from flask import Flask, jsonify, request
+from flask import Flask, has_request_context, jsonify, request
 
 from quant_platform_kit.common.health import register_health_endpoint
 from quant_platform_kit.common.execution_commands import build_execution_command_store_from_env
@@ -81,6 +81,7 @@ from firstrade_platform.runtime_config_support import (
     PlatformRuntimeSettings,
     _runtime_target_enabled_env,
     load_platform_runtime_settings,
+    resolve_dry_run_env,
     resolve_telegram_token,
 )
 from firstrade_platform.strategy_registry import get_platform_profile_status_matrix
@@ -137,7 +138,8 @@ _SAFE_READONLY_SESSION_REASONS = frozenset({
     "cache_stale", "cache_missing", "cache_tokens_incomplete", "cache_corrupt",
     "read_timeout", "read_http_error", "session_expired", "auth_rejected",
     "cache_missing_or_stale", "cache_invalid", "cache_read_failed",
-    "cache_config_error", "read_network_error", "read_invalid_payload",
+    "cache_config_error", "cache_only_unsupported_client",
+    "read_network_error", "read_invalid_payload",
     "read_provider_error", "account_data_invalid",
 })
 _READONLY_SESSION_UNAVAILABLE = "client_unavailable"
@@ -361,6 +363,9 @@ def _strategy_result_summary(result: dict[str, Any], *, dry_run: bool) -> dict[s
         summary["orders_skipped"] = skipped_orders
     if execution_notes:
         summary["execution_notes"] = execution_notes
+    for key in ("bucket_e_cap", "trim_alert_triggered", "bucket_e_buy_paused", "central_halt"):
+        if key in result and result[key] is not None:
+            summary[key] = result[key]
     from firstrade_platform.notifications.digest_snapshot.digest_candidates import cycle_evidence
     from firstrade_platform.notifications.unified import known_pending_orders
     evidence = dict(result)
@@ -384,10 +389,14 @@ def _strategy_result_diagnostics(result: dict[str, Any]) -> dict[str, Any]:
         "execution_block_retryable",
         "execution_blocking_skips",
         "funding_blocked",
+        "bucket_e_cap",
+        "trim_alert_triggered",
+        "bucket_e_buy_paused",
+        "central_halt",
         "error",
     ):
         value = result.get(key)
-        if value not in (None, "", [], {}):
+        if value is not None and value not in ("", [], {}):
             diagnostics[key] = value
     return diagnostics
 
@@ -445,12 +454,37 @@ def _market_open_skip_payload(*, market_open: bool, error: Exception | None = No
     return payload
 
 
-def _should_skip_for_market_hours() -> tuple[bool, dict[str, Any] | None]:
-    if _force_strategy_run_env():
+def _live_order_execution_env() -> bool:
+    return not resolve_dry_run_env(os.environ, "FIRSTRADE_DRY_RUN_ONLY")
+
+
+def _is_preview_or_readonly_request() -> bool:
+    if not has_request_context():
+        return False
+    return str(getattr(request, "path", "") or "").strip() in {
+        "/dry-run",
+        "/probe",
+        "/session-renew",
+        "/account-facts-sync",
+    }
+
+
+def _should_skip_for_market_hours(
+    *,
+    live_order_execution: bool | None = None,
+) -> tuple[bool, dict[str, Any] | None]:
+    if live_order_execution is None:
+        live_order_execution = _live_order_execution_env()
+    if _force_strategy_run_env() and (
+        _is_preview_or_readonly_request()
+        or (not live_order_execution and not has_request_context())
+    ):
         return False, None
+    effective_calendar = "NYSE" if not _is_preview_or_readonly_request() else MARKET_CALENDAR
+    effective_timezone = "America/New_York" if not _is_preview_or_readonly_request() else MARKET_TIMEZONE
     try:
         session, session_allowed = session_gate(
-            datetime.now(ZoneInfo(MARKET_TIMEZONE)),
+            datetime.now(ZoneInfo(effective_timezone)),
             enabled_sessions=frozenset({Session.REGULAR}),
         )
     except Exception as exc:
@@ -463,8 +497,8 @@ def _should_skip_for_market_hours() -> tuple[bool, dict[str, Any] | None]:
         )
         return True, _market_open_skip_payload(market_open=False)
     market_open = is_market_open_now(
-        calendar_name=MARKET_CALENDAR,
-        timezone_name=MARKET_TIMEZONE,
+        calendar_name=effective_calendar,
+        timezone_name=effective_timezone,
     )
     error = None
     if isinstance(market_open, tuple):

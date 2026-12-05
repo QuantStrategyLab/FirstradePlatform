@@ -59,16 +59,29 @@ def test_market_hours_gate_still_requires_calendar_open(monkeypatch):
 
 def test_market_hours_gate_force_env_bypasses_session_policy(monkeypatch):
     monkeypatch.setattr(main, "_force_strategy_run_env", lambda: True)
+    monkeypatch.setenv("FIRSTRADE_DRY_RUN_ONLY", "true")
     monkeypatch.setattr(
         main,
         "session_gate",
-        lambda *_, **__: (_ for _ in ()).throw(AssertionError("force env must bypass")),
+        lambda *_, **__: (_ for _ in ()).throw(AssertionError("force env must bypass dry-run")),
     )
 
     skip, payload = main._should_skip_for_market_hours()
 
     assert skip is False
     assert payload is None
+
+
+def test_market_hours_gate_force_env_never_bypasses_live_execution(monkeypatch):
+    monkeypatch.setattr(main, "_force_strategy_run_env", lambda: True)
+    monkeypatch.setenv("FIRSTRADE_DRY_RUN_ONLY", "false")
+    monkeypatch.setattr(main, "session_gate", lambda *_, **__: (Session.PRE_MARKET, False))
+
+    skip, payload = main._should_skip_for_market_hours()
+
+    assert skip is True
+    assert payload is not None
+    assert payload["skip_reason"] == "market_closed"
 
 
 def _fixed_datetime(et_time):
@@ -120,3 +133,24 @@ def test_market_hours_gate_fails_closed_on_session_error(monkeypatch):
     assert payload is not None
     assert payload["skip_reason"] == "market_closed"
     assert "ValueError" in payload["market_hours_check_error"]
+
+
+def test_market_hours_gate_blocks_force_run_on_live_run_even_with_qsl_dry_run_false(monkeypatch):
+    monkeypatch.delenv("FIRSTRADE_DRY_RUN_ONLY", raising=False)
+    monkeypatch.setenv("QSL_FIRSTRADE_DRY_RUN_ONLY", "false")
+    monkeypatch.setenv("FIRSTRADE_FORCE_RUN", "true")
+    monkeypatch.setattr(main, "session_gate", lambda *_, **__: (main.Session.AFTER_HOURS, False))
+
+    skip, payload = main._should_skip_for_market_hours()
+    assert skip is True
+    assert payload is not None
+    assert payload["market_hours_bypass_requested"] is True
+
+    with main.app.test_request_context("/run", method="POST"):
+        run_skip, _ = main._should_skip_for_market_hours()
+    assert run_skip is True
+
+    for path in ("/dry-run", "/probe", "/session-renew", "/account-facts-sync"):
+        with main.app.test_request_context(path, method="POST"):
+            preview_skip, _ = main._should_skip_for_market_hours()
+        assert preview_skip is False

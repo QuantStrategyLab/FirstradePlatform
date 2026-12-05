@@ -542,3 +542,144 @@ def _runtime_execution_window_trading_days_env() -> int | None:
     if value <= 0:
         raise ValueError(f"{env_name} must be a positive integer")
     return value
+
+
+def _resolve_positive_float_env(name: str, *, default: float) -> float:
+    raw_value = _first_non_empty(os.getenv(f"QSL_{name}"), os.getenv(name))
+    if raw_value is None:
+        return float(default)
+    try:
+        value = float(raw_value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a positive number, got {raw_value!r}") from exc
+    if not math.isfinite(value) or value <= 0.0:
+        raise ValueError(f"{name} must be a positive number, got {value}")
+    return value
+
+
+def _resolve_positive_ratio_env(name: str, *, default: float) -> float:
+    value = _resolve_positive_float_env(name, default=default)
+    if value > 1.0:
+        raise ValueError(f"{name} must be in (0,1], got {value}")
+    return value
+
+
+def _resolve_positive_int_env(name: str, *, default: int) -> int:
+    raw_value = _first_non_empty(os.getenv(f"QSL_{name}"), os.getenv(name))
+    if raw_value is None:
+        return int(default)
+    try:
+        value = int(str(raw_value).strip())
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a positive integer, got {raw_value!r}") from exc
+    if value <= 0:
+        raise ValueError(f"{name} must be a positive integer, got {value}")
+    return value
+
+
+def _resolve_bucket_e_investment_amount_mode(name: str) -> str | None:
+    raw = _first_non_empty(os.getenv(name))
+    if raw is None:
+        return None
+    normalized = raw.lower()
+    if normalized not in {"fixed", "cash_sweep"}:
+        raise ValueError(
+            f"{name} must be 'fixed' or 'cash_sweep', got {raw!r}"
+        )
+    return normalized
+
+
+def _resolve_optional_positive_float_env(name: str) -> float | None:
+    raw = _first_non_empty(os.getenv(f"QSL_{name}"), os.getenv(name))
+    if raw is None:
+        return None
+    try:
+        parsed = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a positive number, got {raw!r}") from exc
+    if not math.isfinite(parsed) or parsed <= 0.0:
+        raise ValueError(f"{name} must be a positive number, got {parsed}")
+    return parsed
+
+
+@dataclass(frozen=True)
+class BucketERuntimeSettings:
+    """Validated Bucket E Plan A cap and central-halt runtime settings."""
+
+    bucket_e_buy_cap_ratio: float = 0.10
+    bucket_e_trim_alert_ratio: float = 0.15
+    bucket_e_trim_target_ratio: float = 0.10
+    bucket_e_max_cumulative_cost_usd: float | None = None
+    bucket_e_single_trim_max_usd: float | None = None
+    bucket_e_auto_trim_enabled: bool = False
+    unified_nav_snapshot_uri: str | None = None
+    unified_nav_max_age_hours: float = 192.0
+    central_halt_uri: str | None = None
+    central_halt_max_age_seconds: int = 14400
+    bucket_e_plan_a_enforced: bool = False
+    bucket_e_investment_amount_mode: str | None = None
+
+
+def load_bucket_e_runtime_settings() -> BucketERuntimeSettings:
+    """Read and validate Bucket E Plan A cap and central-halt environment variables."""
+    from firstrade_platform.application.bucket_e_cap import (
+        DEFAULT_BUCKET_E_BUY_CAP_RATIO,
+        DEFAULT_BUCKET_E_TRIM_ALERT_RATIO,
+        DEFAULT_BUCKET_E_TRIM_TARGET_RATIO,
+        DEFAULT_UNIFIED_NAV_MAX_AGE_HOURS,
+    )
+    from firstrade_platform.central_halt_guard import DEFAULT_CENTRAL_HALT_MAX_AGE_SECONDS
+
+    buy_cap_ratio = _resolve_positive_ratio_env(
+        "FIRSTRADE_BUCKET_E_BUY_CAP_RATIO",
+        default=DEFAULT_BUCKET_E_BUY_CAP_RATIO,
+    )
+    trim_alert_ratio = _resolve_positive_ratio_env(
+        "FIRSTRADE_BUCKET_E_TRIM_ALERT_RATIO",
+        default=DEFAULT_BUCKET_E_TRIM_ALERT_RATIO,
+    )
+    trim_target_ratio = _resolve_positive_ratio_env(
+        "FIRSTRADE_BUCKET_E_TRIM_TARGET_RATIO",
+        default=DEFAULT_BUCKET_E_TRIM_TARGET_RATIO,
+    )
+    if trim_alert_ratio < buy_cap_ratio:
+        raise ValueError(
+            "FIRSTRADE_BUCKET_E_TRIM_ALERT_RATIO must be >= FIRSTRADE_BUCKET_E_BUY_CAP_RATIO"
+        )
+    if trim_target_ratio > trim_alert_ratio:
+        raise ValueError(
+            "FIRSTRADE_BUCKET_E_TRIM_TARGET_RATIO must be <= FIRSTRADE_BUCKET_E_TRIM_ALERT_RATIO"
+        )
+    auto_trim_enabled = _optional_bool_env("FIRSTRADE_BUCKET_E_AUTO_TRIM_ENABLED") is True
+    if auto_trim_enabled:
+        raise ValueError(
+            "FIRSTRADE_BUCKET_E_AUTO_TRIM_ENABLED must remain false until all 3 live auto-trim gates pass"
+        )
+    return BucketERuntimeSettings(
+        bucket_e_buy_cap_ratio=buy_cap_ratio,
+        bucket_e_trim_alert_ratio=trim_alert_ratio,
+        bucket_e_trim_target_ratio=trim_target_ratio,
+        bucket_e_max_cumulative_cost_usd=_resolve_optional_positive_float_env(
+            "FIRSTRADE_BUCKET_E_MAX_CUMULATIVE_COST_USD"
+        ),
+        bucket_e_single_trim_max_usd=_resolve_optional_positive_float_env(
+            "FIRSTRADE_BUCKET_E_SINGLE_TRIM_MAX_USD"
+        ),
+        bucket_e_auto_trim_enabled=False,
+        unified_nav_snapshot_uri=_first_non_empty(
+            os.getenv("FIRSTRADE_UNIFIED_NAV_SNAPSHOT_URI"),
+        ),
+        unified_nav_max_age_hours=_resolve_positive_float_env(
+            "FIRSTRADE_UNIFIED_NAV_MAX_AGE_HOURS",
+            default=DEFAULT_UNIFIED_NAV_MAX_AGE_HOURS,
+        ),
+        central_halt_uri=_first_non_empty(os.getenv("FIRSTRADE_CENTRAL_HALT_URI")),
+        central_halt_max_age_seconds=_resolve_positive_int_env(
+            "FIRSTRADE_CENTRAL_HALT_MAX_AGE_SECONDS",
+            default=DEFAULT_CENTRAL_HALT_MAX_AGE_SECONDS,
+        ),
+        bucket_e_plan_a_enforced=_optional_bool_env("FIRSTRADE_BUCKET_E_PLAN_A_ENFORCED") is True,
+        bucket_e_investment_amount_mode=_resolve_bucket_e_investment_amount_mode(
+            "FIRSTRADE_BUCKET_E_INVESTMENT_AMOUNT_MODE"
+        ),
+    )

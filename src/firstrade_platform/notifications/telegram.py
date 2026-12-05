@@ -214,6 +214,8 @@ I18N = {
         "execution_blocked_banner": "⚠️ 执行阻塞: {reason}",
         "execution_blocked_retryable_banner": "⚠️ 执行阻塞，可在窗口内自动重试: {reason}",
         "funding_blocked_banner": "⚠️ 资金不足，已提醒；资金到账后将在窗口内自动重试: {reason}",
+        "bucket_e_trim_alert_shares": "🟠 桶E止盈提醒: 当前占比 {ratio} (≥ 阈值 {alert_ratio})，超限 ${excess_usd} (约合 {shares} 股 IBIT)，建议人工减回目标位 {target_ratio}",
+        "bucket_e_trim_alert_usd": "🟠 桶E止盈提醒: 当前占比 {ratio} (≥ 阈值 {alert_ratio})，超限 ${excess_usd}，建议人工减回目标位 {target_ratio}",
         "no_rebalance_needed": "✅ 无需调仓",
         "no_trades": "✅ 无需调仓",
         "no_executable_orders": "无可执行订单",
@@ -391,6 +393,8 @@ I18N = {
         "execution_blocked_banner": "⚠️ Execution blocked: {reason}",
         "execution_blocked_retryable_banner": "⚠️ Execution blocked; retryable within window: {reason}",
         "funding_blocked_banner": "⚠️ Funding blocked; alerted once and will retry within the window after funds arrive: {reason}",
+        "bucket_e_trim_alert_shares": "🟠 Bucket E trim alert: current {ratio} (≥ {alert_ratio}), excess ${excess_usd} (~{shares} IBIT shares); suggest manual trim to {target_ratio}",
+        "bucket_e_trim_alert_usd": "🟠 Bucket E trim alert: current {ratio} (≥ {alert_ratio}), excess ${excess_usd}; suggest manual trim to {target_ratio}",
         "no_rebalance_needed": "✅ No rebalance needed",
         "no_trades": "✅ No rebalance needed",
         "no_executable_orders": "no executable orders",
@@ -760,6 +764,49 @@ def _format_generated_dashboard_lines(
     return lines
 
 
+def _format_bucket_e_trim_alert_line(
+    result: Mapping[str, Any],
+    *,
+    translator: Callable[..., str],
+) -> str:
+    if not result.get("trim_alert_triggered"):
+        return ""
+    cap = result.get("bucket_e_cap")
+    if not isinstance(cap, Mapping):
+        return ""
+    ratio = cap.get("current_bucket_e_ratio")
+    alert_ratio = cap.get("trim_alert_ratio")
+    target_ratio = cap.get("trim_target_ratio")
+    excess_usd = cap.get("suggested_trim_excess_usd")
+    if excess_usd is None:
+        val = cap.get("bucket_e_value_usd")
+        target_usd = cap.get("suggested_trim_target_usd")
+        if isinstance(val, (int, float)) and isinstance(target_usd, (int, float)):
+            excess_usd = max(0.0, float(val) - float(target_usd))
+    shares = cap.get("suggested_trim_shares")
+
+    def _fmt_pct(value: Any) -> str:
+        return f"{float(value) * 100:.1f}%" if isinstance(value, (int, float)) else "-"
+
+    fmt_usd = f"{float(excess_usd):,.2f}" if isinstance(excess_usd, (int, float)) else "-"
+    if isinstance(shares, (int, float)) and float(shares) > 0.0:
+        return translator(
+            "bucket_e_trim_alert_shares",
+            ratio=_fmt_pct(ratio),
+            alert_ratio=_fmt_pct(alert_ratio),
+            target_ratio=_fmt_pct(target_ratio),
+            excess_usd=fmt_usd,
+            shares=f"{float(shares):.2f}",
+        )
+    return translator(
+        "bucket_e_trim_alert_usd",
+        ratio=_fmt_pct(ratio),
+        alert_ratio=_fmt_pct(alert_ratio),
+        target_ratio=_fmt_pct(target_ratio),
+        excess_usd=fmt_usd,
+    )
+
+
 def _format_dashboard_lines(
     portfolio: Mapping[str, Any],
     execution: Mapping[str, Any],
@@ -1064,6 +1111,9 @@ def render_cycle_summary(result: Mapping[str, Any], *, lang: str = "en") -> str:
         else:
             banner_key = "execution_blocked_banner"
         lines.append(translator(banner_key, reason=reason))
+    trim_line = _format_bucket_e_trim_alert_line(result, translator=translator)
+    if trim_line:
+        lines.append(trim_line)
 
     dashboard_lines = _format_dashboard_lines(portfolio, execution, translator=translator)
     if dashboard_lines:
@@ -1206,6 +1256,9 @@ def render_cycle_notification(result: Mapping[str, Any], *, lang: str = "en") ->
         else:
             banner_key = "execution_blocked_banner"
         lines.append(translator(banner_key, reason=reason))
+    trim_line = _format_bucket_e_trim_alert_line(result, translator=translator)
+    if trim_line:
+        lines.append(trim_line)
 
     if submitted:
         lines.extend(

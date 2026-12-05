@@ -604,3 +604,37 @@ def test_adopt_facts_revision_workflow_loads_approved_destination_from_vars():
         failed = subprocess.run([sys.executable, "-c", script], env={**base_env, **env_patch}, capture_output=True, text=True, check=False)
         assert failed.returncode != 0
         assert expected_err in failed.stderr
+
+
+def test_deploy_workflow_exports_bucket_e_vars_and_guards_5_field_main_schedule():
+    workflow_path = Path(__file__).resolve().parents[1] / ".github/workflows/sync-cloud-run-env.yml"
+    workflow = workflow_path.read_text(encoding="utf-8")
+    for var_name in (
+        "QSL_FIRSTRADE_CASH_ONLY_EXECUTION",
+        "FIRSTRADE_BUCKET_E_BUY_CAP_RATIO",
+        "FIRSTRADE_BUCKET_E_TRIM_ALERT_RATIO",
+        "FIRSTRADE_BUCKET_E_TRIM_TARGET_RATIO",
+        "FIRSTRADE_UNIFIED_NAV_MAX_AGE_HOURS",
+        "FIRSTRADE_CENTRAL_HALT_MAX_AGE_SECONDS",
+        "FIRSTRADE_BUCKET_E_PLAN_A_ENFORCED",
+        "FIRSTRADE_BUCKET_E_INVESTMENT_AMOUNT_MODE",
+        "CLOUD_SCHEDULER_MAIN_DAYS_OF_MONTH",
+        "CLOUD_SCHEDULER_SESSION_RENEW_TIME",
+        "CLOUD_SCHEDULER_ACCOUNT_FACTS_SYNC_TIME",
+    ):
+        assert f"{var_name}: ${{{{ vars.{var_name} }}}}" in workflow
+    for secret_uri_name in ("FIRSTRADE_UNIFIED_NAV_SNAPSHOT_URI", "FIRSTRADE_CENTRAL_HALT_URI"):
+        assert f"{secret_uri_name}: ${{{{ secrets.{secret_uri_name} }}}}" in workflow
+    assert "must keep DOM={days_of_month!r}" in workflow
+    assert '--update-headers="Authorization=Bearer' not in workflow
+    assert "gcloud secrets versions access latest" not in workflow
+    assert "--clear-headers" in workflow
+    assert 'if [ "${scheduler_strategy_profile}" = "ibit_smart_dca" ]; then' in workflow
+    assert "is not ibit_smart_dca." in workflow
+    assert "FAILED_PRECONDITION" in workflow
+    assert 'jobs/${non_plan_a_weekly}' in workflow
+    assert 'echo "::add-mask::${service_url}"' in workflow
+    assert "${weekly_uri}." not in workflow
+    assert "${scheduler_uri}." not in workflow
+    assert "${monitor_uri}." not in workflow
+    assert "QSL_DCA_MODE: ${{ vars.QSL_DCA_MODE }}" in workflow

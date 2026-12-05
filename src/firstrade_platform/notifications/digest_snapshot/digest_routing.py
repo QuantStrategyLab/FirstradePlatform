@@ -51,6 +51,7 @@ def defer_routine_cycle_to_digest(
         "execution_blocked", "execution_blocking_skips", "strategy_run_persistence_error",
         "strategy_plugin_error", "strategy_plugin_alert_error", "auth_expired",
         "strategy_plugin_alert_failed_count", "strategy_plugin_alert_telegram_failed_count",
+        "trim_alert_triggered",
         "data_error", "blocked_reason", "failed_order_count", "outcome_unknown", "submission_halted",
     )):
         # Independent failure, risk or unclassified evidence remains urgent,
