@@ -9,7 +9,7 @@ description = "Experimental QuantStrategyLab platform layer for Firstrade throug
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "firstrade==0.0.39",
+    "firstrade==0.0.41",
     "flask",
     "google-auth",
     "google-cloud-storage",
