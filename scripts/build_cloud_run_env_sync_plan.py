@@ -3,9 +3,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,6 +46,7 @@ from scripts.cloud_run_tag_preflight import validate_diagnostic
 
 from firstrade_platform.application.account_facts_publisher import (  # noqa: E402
     AccountFactsPublishError,
+    is_blocked_console_host,
     resolve_approved_console_origin,
 )
 from firstrade_platform.strategy_registry import (  # noqa: E402
@@ -170,6 +173,15 @@ PLATFORM_GENERIC_ENV = (
     "IBIT_ZSCORE_EXIT_RISK_REDUCED_EXPOSURE",
     "IBIT_ZSCORE_EXIT_RISK_OFF_EXPOSURE",
     "IBIT_ZSCORE_EXIT_ALLOW_OUTSIDE_EXECUTION_WINDOW",
+    "FIRSTRADE_BUCKET_E_BUY_CAP_RATIO",
+    "FIRSTRADE_BUCKET_E_TRIM_ALERT_RATIO",
+    "FIRSTRADE_BUCKET_E_TRIM_TARGET_RATIO",
+    "FIRSTRADE_UNIFIED_NAV_SNAPSHOT_URI",
+    "FIRSTRADE_UNIFIED_NAV_MAX_AGE_HOURS",
+    "FIRSTRADE_CENTRAL_HALT_URI",
+    "FIRSTRADE_CENTRAL_HALT_MAX_AGE_SECONDS",
+    "FIRSTRADE_BUCKET_E_PLAN_A_ENFORCED",
+    "FIRSTRADE_BUCKET_E_INVESTMENT_AMOUNT_MODE",
     "RUNTIME_TARGET_ENABLED",
     "EXECUTION_REPORT_GCS_URI",
 )
@@ -177,12 +189,46 @@ SCHEDULER_TIME_DEFAULTS = {
     "main_time": "45 15",
     "probe_time": "35 9,15",
     "precheck_time": "45 9",
+    "session_renew_time": "30 16 * * 5",
+    "account_facts_sync_time": "45 16 * * 5",
 }
 SCHEDULER_TIME_ENV = {
     "main_time": "CLOUD_SCHEDULER_MAIN_TIME",
     "probe_time": "CLOUD_SCHEDULER_PROBE_TIME",
     "precheck_time": "CLOUD_SCHEDULER_PRECHECK_TIME",
+    "session_renew_time": "CLOUD_SCHEDULER_SESSION_RENEW_TIME",
+    "account_facts_sync_time": "CLOUD_SCHEDULER_ACCOUNT_FACTS_SYNC_TIME",
 }
+BUCKET_E_PLAN_A_PROFILE = "ibit_smart_dca"
+BUCKET_E_MAIN_DAYS_OF_MONTH = "25-29"
+BUCKET_E_ENV_KEYS = frozenset(
+    {
+        "FIRSTRADE_BUCKET_E_BUY_CAP_RATIO",
+        "FIRSTRADE_BUCKET_E_TRIM_ALERT_RATIO",
+        "FIRSTRADE_BUCKET_E_TRIM_TARGET_RATIO",
+        "FIRSTRADE_BUCKET_E_MAX_CUMULATIVE_COST_USD",
+        "FIRSTRADE_BUCKET_E_SINGLE_TRIM_MAX_USD",
+        "FIRSTRADE_BUCKET_E_AUTO_TRIM_ENABLED",
+        "FIRSTRADE_UNIFIED_NAV_SNAPSHOT_URI",
+        "FIRSTRADE_UNIFIED_NAV_MAX_AGE_HOURS",
+        "FIRSTRADE_CENTRAL_HALT_URI",
+        "FIRSTRADE_CENTRAL_HALT_MAX_AGE_SECONDS",
+        "FIRSTRADE_BUCKET_E_PLAN_A_ENFORCED",
+        "FIRSTRADE_BUCKET_E_INVESTMENT_AMOUNT_MODE",
+    }
+)
+BUCKET_E_QSL_ALIASES = (
+    "QSL_FIRSTRADE_BUCKET_E_BUY_CAP_RATIO",
+    "QSL_FIRSTRADE_BUCKET_E_TRIM_ALERT_RATIO",
+    "QSL_FIRSTRADE_BUCKET_E_TRIM_TARGET_RATIO",
+    "QSL_FIRSTRADE_BUCKET_E_MAX_CUMULATIVE_COST_USD",
+    "QSL_FIRSTRADE_BUCKET_E_SINGLE_TRIM_MAX_USD",
+    "QSL_FIRSTRADE_BUCKET_E_AUTO_TRIM_ENABLED",
+    "QSL_FIRSTRADE_UNIFIED_NAV_MAX_AGE_HOURS",
+    "QSL_FIRSTRADE_CENTRAL_HALT_MAX_AGE_SECONDS",
+    "QSL_FIRSTRADE_BUCKET_E_PLAN_A_ENFORCED",
+    "QSL_FIRSTRADE_BUCKET_E_INVESTMENT_AMOUNT_MODE",
+)
 
 # Strategy-derived vars: auto-populated from platform-config.json defaults.
 def _derive_strategy_env_defaults(strategy_config: dict) -> dict[str, str]:
@@ -481,13 +527,21 @@ def _build_target_plan(
         sort_keys=True,
     )
 
+    is_current_cloud_run_service = (
+        per_service_mode
+        and service_name == str(env.get("CLOUD_RUN_SERVICE") or "").strip()
+    )
     remove_env_vars: list[str] = []
     for name in OPTIONAL_TARGET_ENV:
         is_current_firstrade_facts_target = (
             name in FIRSTRADE_ACCOUNT_FACTS_ENV
-            and per_service_mode
-            and service_name == str(env.get("CLOUD_RUN_SERVICE") or "").strip()
+            and is_current_cloud_run_service
             and str(runtime_target.get("platform_id") or "").strip().lower() == "firstrade"
+        )
+        allow_shared_fallback = (
+            name in SHARED_TARGET_FALLBACK_ENV
+            or is_current_firstrade_facts_target
+            or (name in BUCKET_E_ENV_KEYS and is_current_cloud_run_service)
         )
         value = _target_env_value(
             target,
@@ -495,9 +549,7 @@ def _build_target_plan(
             env,
             name,
             per_service_mode=per_service_mode,
-            allow_shared_fallback=(
-                name in SHARED_TARGET_FALLBACK_ENV or is_current_firstrade_facts_target
-            ),
+            allow_shared_fallback=allow_shared_fallback,
         )
         if value is None and name == "FIRSTRADE_DRY_RUN_ONLY":
             dry_run_value = runtime_target.get("dry_run_only")
@@ -537,6 +589,53 @@ def _build_target_plan(
         else:
             env_values[name] = value
 
+    _reject_retired_console_hosts(service_name=service_name, env_values=env_values, env=env)
+    for qsl_name in BUCKET_E_QSL_ALIASES:
+        qsl_val = _target_env_value(
+            target,
+            defaults,
+            env,
+            qsl_name,
+            per_service_mode=per_service_mode,
+            allow_shared_fallback=is_current_cloud_run_service,
+        )
+        if qsl_val is None:
+            qsl_val = strategy_defaults.get(qsl_name)
+        if qsl_val is None and isinstance(overrides, Mapping):
+            override_qsl = overrides.get(qsl_name) or overrides.get(qsl_name.lower())
+            if override_qsl is not None:
+                qsl_val = _coerce_env_value(override_qsl)
+        if qsl_val is None:
+            remove_env_vars.append(qsl_name)
+        else:
+            base_name = qsl_name.removeprefix("QSL_")
+            base_val = env_values.get(base_name)
+            if base_val is not None and str(base_val).strip() != str(qsl_val).strip():
+                raise ValueError(
+                    f"Target {service_name} {qsl_name}={qsl_val!r} conflicts with {base_name}={base_val!r}"
+                )
+            env_values[qsl_name] = qsl_val
+    if canonical_profile == BUCKET_E_PLAN_A_PROFILE and _runtime_target_enabled(env_values):
+        for qsl_name in ("QSL_FIRSTRADE_CASH_ONLY_EXECUTION", "QSL_DCA_MODE"):
+            qsl_val = _target_env_value(
+                target,
+                defaults,
+                env,
+                qsl_name,
+                per_service_mode=per_service_mode,
+                allow_shared_fallback=is_current_cloud_run_service,
+            )
+            if qsl_val is None:
+                qsl_val = strategy_defaults.get(qsl_name)
+            if qsl_val is None and isinstance(overrides, Mapping):
+                override_qsl = overrides.get(qsl_name) or overrides.get(qsl_name.lower())
+                if override_qsl is not None:
+                    qsl_val = _coerce_env_value(override_qsl)
+            if qsl_val is None:
+                remove_env_vars.append(qsl_name)
+            else:
+                env_values[qsl_name] = qsl_val
+        _enforce_bucket_e_plan_a_env(service_name=service_name, env_values=env_values)
     if _runtime_target_enabled(env_values):
         _validate_profile_inputs(
             service_name=service_name,
@@ -560,6 +659,7 @@ def _build_target_plan(
             defaults=defaults,
             env=env,
             per_service_mode=per_service_mode,
+            strategy_profile=canonical_profile,
         ),
         "remove_env_vars": sorted(set(remove_env_vars) - set(env_values)),
     }
@@ -572,6 +672,7 @@ def _build_scheduler_plan(
     defaults: Mapping[str, object],
     env: Mapping[str, str],
     per_service_mode: bool,
+    strategy_profile: str,
 ) -> dict[str, str]:
     runtime_scheduler = runtime_target.get("scheduler") if isinstance(runtime_target, Mapping) else {}
     if not isinstance(runtime_scheduler, Mapping):
@@ -581,6 +682,12 @@ def _build_scheduler_plan(
         timezone = "America/New_York"
 
     scheduler = {"timezone": timezone}
+    if strategy_profile == BUCKET_E_PLAN_A_PROFILE and timezone != "America/New_York":
+        raise ValueError(
+            f"Target {_target_field(target, defaults, 'service') or ''} "
+            f"{BUCKET_E_PLAN_A_PROFILE} scheduler timezone must be 'America/New_York', "
+            f"got {timezone!r}"
+        )
     for key, env_name in SCHEDULER_TIME_ENV.items():
         configured_value = _target_env_value(
             target,
@@ -591,7 +698,169 @@ def _build_scheduler_plan(
             allow_shared_fallback=True,
         )
         scheduler[key] = str(runtime_scheduler.get(key) or configured_value or SCHEDULER_TIME_DEFAULTS[key])
+    if strategy_profile == BUCKET_E_PLAN_A_PROFILE:
+        target_name = _target_field(target, defaults, "service") or ""
+        runtime_days = str(runtime_scheduler.get("days_of_month") or "").strip()
+        configured_days = _target_env_value(
+            target,
+            defaults,
+            env,
+            "CLOUD_SCHEDULER_MAIN_DAYS_OF_MONTH",
+            per_service_mode=per_service_mode,
+            allow_shared_fallback=True,
+        )
+        days_of_month = runtime_days or configured_days or BUCKET_E_MAIN_DAYS_OF_MONTH
+        if days_of_month != BUCKET_E_MAIN_DAYS_OF_MONTH:
+            raise ValueError(
+                f"Target {target_name} "
+                f"{BUCKET_E_PLAN_A_PROFILE} main scheduler must stay monthly "
+                f"{BUCKET_E_MAIN_DAYS_OF_MONTH}, got {days_of_month!r}"
+            )
+        main_fields = str(scheduler["main_time"]).split()
+        if len(main_fields) == 5:
+            if (
+                main_fields[2] != BUCKET_E_MAIN_DAYS_OF_MONTH
+                or main_fields[3] != "*"
+                or main_fields[4] != "*"
+            ):
+                raise ValueError(
+                    f"Target {target_name} {BUCKET_E_PLAN_A_PROFILE} 5-field main_time "
+                    f"must stay monthly {BUCKET_E_MAIN_DAYS_OF_MONTH} * *, got {scheduler['main_time']!r}"
+                )
+        elif len(main_fields) != 2:
+            raise ValueError(
+                f"Target {target_name} {BUCKET_E_PLAN_A_PROFILE} main_time must have "
+                f"2 time fields or 5 cron fields, got {scheduler['main_time']!r}"
+            )
+        valid_main_hm = (
+            re.fullmatch(r"\d{1,2}", main_fields[0]) is not None
+            and re.fullmatch(r"\d{1,2}", main_fields[1]) is not None
+            and 0 <= int(main_fields[0]) <= 59
+            and 0 <= int(main_fields[1]) <= 23
+            and (9, 30) <= (int(main_fields[1]), int(main_fields[0])) < (16, 0)
+        )
+        if not valid_main_hm:
+            raise ValueError(
+                f"Target {target_name} {BUCKET_E_PLAN_A_PROFILE} main_time must stay within "
+                f"NYSE regular session (09:30-15:59 America/New_York), got {scheduler['main_time']!r}"
+            )
+        weekly_pairs: dict[str, tuple[int, int]] = {}
+        for weekly_key in ("session_renew_time", "account_facts_sync_time"):
+            weekly_fields = str(scheduler[weekly_key]).split()
+            valid_time = (
+                len(weekly_fields) == 5
+                and re.fullmatch(r"\d{1,2}", weekly_fields[0]) is not None
+                and re.fullmatch(r"\d{1,2}", weekly_fields[1]) is not None
+                and 0 <= int(weekly_fields[0]) <= 59
+                and 0 <= int(weekly_fields[1]) <= 23
+                and weekly_fields[2] == "*"
+                and weekly_fields[3] == "*"
+                and weekly_fields[4] == "5"
+            )
+            if not valid_time:
+                raise ValueError(
+                    f"Target {target_name} {BUCKET_E_PLAN_A_PROFILE} {weekly_key} must stay "
+                    f"weekly single-trigger Friday ('M H * * 5') in America/New_York, got {scheduler[weekly_key]!r}"
+                )
+            weekly_pairs[weekly_key] = (int(weekly_fields[1]), int(weekly_fields[0]))
+        if weekly_pairs["session_renew_time"] < (16, 5):
+            raise ValueError(
+                f"Target {target_name} {BUCKET_E_PLAN_A_PROFILE} session_renew_time must run "
+                f"Friday after NYSE close (>= 16:05 America/New_York), got {scheduler['session_renew_time']!r}"
+            )
+        if weekly_pairs["account_facts_sync_time"] <= weekly_pairs["session_renew_time"]:
+            raise ValueError(
+                f"Target {target_name} {BUCKET_E_PLAN_A_PROFILE} account_facts_sync_time must run "
+                f"strictly after session_renew_time ({scheduler['session_renew_time']!r}), "
+                f"got {scheduler['account_facts_sync_time']!r}"
+            )
+        scheduler["days_of_month"] = BUCKET_E_MAIN_DAYS_OF_MONTH
     return scheduler
+
+
+def _reject_retired_console_hosts(
+    *,
+    service_name: str,
+    env_values: Mapping[str, str],
+    env: Mapping[str, str] | None = None,
+) -> None:
+    for name in ("QSL_CONSOLE_BASE_URL", "FIRSTRADE_ACCOUNT_FACTS_SYNC_URL"):
+        value = str(env_values.get(name) or "").strip()
+        if not value:
+            continue
+        try:
+            host = (urlsplit(value).hostname or "").strip().lower()
+        except ValueError:
+            host = ""
+        if not host or is_blocked_console_host(host, env):
+            raise ValueError(
+                f"Target {service_name} {name} must not reference a blocked or unapproved workers.dev host"
+            )
+
+
+def _enforce_bucket_e_plan_a_env(
+    *,
+    service_name: str,
+    env_values: dict[str, str],
+) -> None:
+    zscore_exit = str(env_values.get("IBIT_ZSCORE_EXIT_ENABLED") or "").strip().lower()
+    if zscore_exit == "true":
+        raise ValueError(
+            f"Target {service_name} cannot enable IBIT_ZSCORE_EXIT_ENABLED for "
+            f"{BUCKET_E_PLAN_A_PROFILE}"
+        )
+    env_values["IBIT_ZSCORE_EXIT_ENABLED"] = "false"
+
+    dca_mode = str(env_values.get("DCA_MODE") or "").strip().lower()
+    if dca_mode and dca_mode != "fixed":
+        raise ValueError(
+            f"Target {service_name} DCA_MODE={dca_mode!r} is invalid for "
+            f"{BUCKET_E_PLAN_A_PROFILE}; keep DCA_MODE='fixed' (use "
+            f"FIRSTRADE_BUCKET_E_INVESTMENT_AMOUNT_MODE='cash_sweep' when supported)"
+        )
+    env_values["DCA_MODE"] = "fixed"
+    qsl_dca_mode = str(env_values.get("QSL_DCA_MODE") or "").strip().lower()
+    if qsl_dca_mode and qsl_dca_mode != "fixed":
+        raise ValueError(
+            f"Target {service_name} QSL_DCA_MODE={qsl_dca_mode!r} is invalid for "
+            f"{BUCKET_E_PLAN_A_PROFILE}; keep QSL_DCA_MODE unset or 'fixed'"
+        )
+    bucket_e_mode = str(env_values.get("FIRSTRADE_BUCKET_E_INVESTMENT_AMOUNT_MODE") or "").strip().lower()
+    if bucket_e_mode and bucket_e_mode not in {"fixed", "cash_sweep"}:
+        raise ValueError(
+            f"Target {service_name} FIRSTRADE_BUCKET_E_INVESTMENT_AMOUNT_MODE={bucket_e_mode!r} "
+            f"is invalid for {BUCKET_E_PLAN_A_PROFILE}; use fixed or cash_sweep"
+        )
+    if bucket_e_mode == "cash_sweep":
+        declared_keys: set[str] = set()
+        try:
+            from quant_platform_kit.common.strategy_loader import load_strategy_entrypoint_for_profile
+
+            entrypoint = load_strategy_entrypoint_for_profile(BUCKET_E_PLAN_A_PROFILE)
+            default_cfg = getattr(getattr(entrypoint, "manifest", None), "default_config", None) or {}
+            declared_keys = set(default_cfg)
+        except Exception:
+            declared_keys = set()
+        if "investment_amount_mode" not in declared_keys:
+            raise ValueError(
+                f"Target {service_name} FIRSTRADE_BUCKET_E_INVESTMENT_AMOUNT_MODE='cash_sweep' "
+                f"is not supported by the installed {BUCKET_E_PLAN_A_PROFILE} strategy manifest"
+            )
+    auto_trim = str(env_values.get("FIRSTRADE_BUCKET_E_AUTO_TRIM_ENABLED") or "").strip().lower()
+    if auto_trim == "true":
+        raise ValueError(
+            f"Target {service_name} FIRSTRADE_BUCKET_E_AUTO_TRIM_ENABLED must remain false "
+            f"for {BUCKET_E_PLAN_A_PROFILE} until all 3 live auto-trim gates pass"
+        )
+    env_values["INCOME_LAYER_ENABLED"] = "false"
+    for cash_var in ("QSL_FIRSTRADE_CASH_ONLY_EXECUTION", "FIRSTRADE_CASH_ONLY_EXECUTION"):
+        cash_only = str(env_values.get(cash_var) or "").strip().lower()
+        if cash_only and cash_only != "true":
+            raise ValueError(
+                f"Target {service_name} {cash_var} must be true for "
+                f"{BUCKET_E_PLAN_A_PROFILE}"
+            )
+    env_values["FIRSTRADE_CASH_ONLY_EXECUTION"] = "true"
 
 
 def _validate_profile_inputs(

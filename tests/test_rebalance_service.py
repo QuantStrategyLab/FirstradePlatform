@@ -21,7 +21,10 @@ from quant_platform_kit.common.strategy_contracts import (
     PositionTarget,
     StrategyDecision,
 )
-from firstrade_platform.runtime_config_support import PlatformRuntimeSettings
+from firstrade_platform.runtime_config_support import (
+    BucketERuntimeSettings,
+    PlatformRuntimeSettings,
+)
 
 
 def _runtime_settings() -> PlatformRuntimeSettings:
@@ -101,7 +104,7 @@ class FakeFirstradeClient:
         self.balance_calls = []
         self.position_calls = []
 
-    def connect(self):
+    def connect(self, *, allow_fresh_login: bool = True):
         self.connect_calls += 1
         return self
 
@@ -203,7 +206,7 @@ def live_cycle(monkeypatch):
     )
     monkeypatch.setattr(
         "firstrade_platform.application.rebalance_service._utcnow",
-        lambda: datetime(2026, 9, 5, tzinfo=timezone.utc),
+        lambda: datetime(2026, 9, 4, 14, 30, tzinfo=timezone.utc),
     )
 
     def run(*, store=None, **overrides):
@@ -686,10 +689,23 @@ def test_unsupported_strategy_returns_before_runtime_account_validation(
     assert client_factory_calls == []
 
 
-def test_run_strategy_cycle_persists_broker_rejection_as_retryable_block(monkeypatch):
+def test_run_strategy_cycle_persists_broker_rejection_as_retryable_block(monkeypatch, tmp_path):
     class IbitRuntime(FakeStrategyRuntime):
         profile = "ibit_smart_dca"
         display_name = "IBIT Smart DCA"
+        managed_symbols = ("IBIT",)
+
+        def evaluate(self, **inputs):
+            assert "portfolio_snapshot" in inputs
+            return SimpleNamespace(
+                decision=StrategyDecision(
+                    positions=(
+                        PositionTarget(symbol="IBIT", target_value=50.0, role="risk"),
+                    ),
+                    diagnostics={"execution_annotations": {"trade_threshold_value": 1.0}},
+                ),
+                metadata={"strategy_profile": self.profile},
+            )
 
     class RejectedOrderClient(FakeFirstradeClient):
         def place_stock_order(self, request, dry_run=True, explicit_live_ack=False):
@@ -705,6 +721,31 @@ def test_run_strategy_cycle_persists_broker_rejection_as_retryable_block(monkeyp
 
     store = FakeStateStore()
     messages = []
+    fixed_now = datetime(2026, 7, 27, 19, 45, tzinfo=timezone.utc)
+    halt_path = tmp_path / "central_halt.json"
+    halt_path.write_text(
+        json.dumps(
+            {
+                "schema": "qsl.central_halt.v1",
+                "halted": False,
+                "reason": "synthetic-clear",
+                "updated_at": fixed_now.isoformat().replace("+00:00", "Z"),
+            }
+        ),
+        encoding="utf-8",
+    )
+    nav_path = tmp_path / "unified_nav.json"
+    nav_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "qsl.unified_nav.v1",
+                "as_of": fixed_now.isoformat().replace("+00:00", "Z"),
+                "unified_investable_nav_usd": 1000.0,
+                "bucket_e_value_usd": 0.0,
+            }
+        ),
+        encoding="utf-8",
+    )
     monkeypatch.setattr(
         "firstrade_platform.application.rebalance_service.load_strategy_runtime",
         lambda *_args, **_kwargs: IbitRuntime(),
@@ -715,7 +756,7 @@ def test_run_strategy_cycle_persists_broker_rejection_as_retryable_block(monkeyp
     )
     monkeypatch.setattr(
         "firstrade_platform.application.rebalance_service._utcnow",
-        lambda: datetime(2026, 7, 27, 19, 45, tzinfo=timezone.utc),
+        lambda: fixed_now,
     )
 
     result = run_strategy_cycle(
@@ -728,6 +769,10 @@ def test_run_strategy_cycle_persists_broker_rejection_as_retryable_block(monkeyp
             live_order_ack=True,
             max_order_notional_usd=None,
             persist_strategy_runs=True,
+        ),
+        bucket_e_settings=BucketERuntimeSettings(
+            central_halt_uri=str(halt_path),
+            unified_nav_snapshot_uri=str(nav_path),
         ),
         credentials=FirstradeCredentials(username="user", password="pass"),
         client_factory=RejectedOrderClient,
@@ -1185,6 +1230,10 @@ def test_run_strategy_cycle_persists_live_execution_blocked_without_terminal_sta
 
 
 def test_run_strategy_cycle_retries_live_funding_block_after_cash_arrives(monkeypatch):
+    monkeypatch.setattr(
+        "firstrade_platform.application.rebalance_service._utcnow",
+        lambda: datetime(2026, 5, 15, 14, 0, tzinfo=timezone.utc),
+    )
     store = FakeStateStore()
     settings = _runtime_settings_with_persistence(
         dry_run_only=False,
@@ -1320,7 +1369,7 @@ def test_run_strategy_cycle_persists_live_partial_submission_as_non_terminal(mon
     messages = []
     monkeypatch.setattr(
         "firstrade_platform.application.rebalance_service._utcnow",
-        lambda: datetime(2026, 5, 15, tzinfo=timezone.utc),
+        lambda: datetime(2026, 5, 15, 14, 0, tzinfo=timezone.utc),
     )
     settings = _runtime_settings_with_persistence(
         dry_run_only=False,

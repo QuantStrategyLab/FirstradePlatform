@@ -62,6 +62,11 @@ _CASH_BALANCE_KEYWORD_GROUPS = (
     ("cash", "available"),
     ("cash",),
 )
+_SETTLED_CASH_KEYWORD_GROUPS = (
+    ("settled", "cash"),
+    ("settled", "funds"),
+    ("settled", "balance"),
+)
 
 
 def _extract_broker_order_id(payload) -> str | None:
@@ -114,15 +119,19 @@ def _resolve_buying_power(
     *,
     cash_balance: float | None,
     reported_buying_power: float | None,
+    settled_cash: float | None = None,
     cash_only_execution: bool,
 ) -> float | None:
     if not cash_only_execution:
         return reported_buying_power if reported_buying_power is not None else cash_balance
     if cash_balance is None:
-        return None
-    if reported_buying_power is None:
-        return cash_balance
-    return max(0.0, min(float(cash_balance), float(reported_buying_power)))
+        return max(0.0, float(settled_cash)) if settled_cash is not None else None
+    candidates = [float(cash_balance)]
+    if reported_buying_power is not None:
+        candidates.append(float(reported_buying_power))
+    if settled_cash is not None:
+        candidates.append(float(settled_cash))
+    return max(0.0, min(candidates))
 
 
 def _resolve_total_equity(
@@ -296,9 +305,11 @@ class FirstradeBrokerAdapters:
             )
         cash_balance = _first_numeric_by_keyword_groups(balances, _CASH_BALANCE_KEYWORD_GROUPS)
         reported_buying_power = _first_numeric_by_keyword_groups(balances, _BUYING_POWER_KEYWORD_GROUPS)
+        settled_cash = _first_numeric_by_keyword_groups(balances, _SETTLED_CASH_KEYWORD_GROUPS)
         buying_power = _resolve_buying_power(
             cash_balance=cash_balance,
             reported_buying_power=reported_buying_power,
+            settled_cash=settled_cash,
             cash_only_execution=self.cash_only_execution,
         )
         position_market_value = sum(position.market_value for position in positions)

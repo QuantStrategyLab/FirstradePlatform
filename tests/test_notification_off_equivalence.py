@@ -132,6 +132,9 @@ def record_broker_cycle(monkeypatch):
                                                   live_order_ack=True, persist_strategy_runs=True)
     monkeypatch.setattr(rebalance, "load_strategy_runtime", lambda *a, **kw: FakeStrategyRuntime())
     monkeypatch.setattr(rebalance, "_utcnow", lambda: NOW)
+    # Historical c320fa0 golden fixes NOW at 19:00 EDT prior to live NYSE session gating.
+    monkeypatch.setattr(rebalance, "session_gate", lambda *a, **kw: (rebalance.Session.REGULAR, True))
+    monkeypatch.setattr(rebalance, "is_market_open_now", lambda *a, **kw: (True, None))
     monkeypatch.setattr(main, "_runtime_settings", lambda **kw: settings)
     monkeypatch.setattr(main, "_build_runtime_report", lambda *a, **kw: {"run_id": "synthetic-run"})
     monkeypatch.setattr(main, "attach_strategy_result_execution_receipt", lambda *a, **kw: calls.append(["receipt"]))

@@ -70,7 +70,8 @@ class FirstradeCachedSessionError(FirstradePlatformError):
     def __init__(self, reason_code: str, *, stage: str = "cache", http_status: int | None = None):
         if reason_code not in {
             "cache_missing_or_stale", "cache_missing", "cache_stale", "cache_invalid",
-            "cache_read_failed", "cache_config_error", "cache_tokens_incomplete", "read_timeout",
+            "cache_read_failed", "cache_config_error", "cache_tokens_incomplete",
+            "cache_only_unsupported_client", "read_timeout",
             "read_network_error", "read_http_error", "read_invalid_payload",
             "read_provider_error", "account_data_invalid",
         } or stage not in {"cache", "userinfo", "account_list", "account_read"}:
@@ -92,7 +93,7 @@ class FirstradeCredentials:
     mfa_code: str = ""
     cookie_dir: str = ".runtime/firstrade-cookies"
     reuse_session: bool = False
-    session_cache_ttl_seconds: int = 21_600
+    session_cache_ttl_seconds: int = 691_200
     persist_session_cache: bool = False
     gcs_state_bucket: str = ""
     gcs_state_prefix: str = "firstrade-platform"
@@ -125,8 +126,8 @@ class FirstradeCredentials:
             or ".runtime/firstrade-cookies",
             reuse_session=(env("FIRSTRADE_REUSE_SESSION", "false") or "").strip().lower() == "true",
             session_cache_ttl_seconds=_coerce_positive_int(
-                env("FIRSTRADE_SESSION_CACHE_TTL_SECONDS", "21600"),
-                default=21_600,
+                env("FIRSTRADE_SESSION_CACHE_TTL_SECONDS", "691200"),
+                default=691_200,
             ),
             persist_session_cache=(env("FIRSTRADE_PERSIST_SESSION_CACHE", "false") or "")
             .strip()
@@ -305,12 +306,23 @@ class FirstradeBrokerClient:
         self.read_only_history_response_bytes: bytes | None = None
         self.read_only_request_attempts = 0
 
-    def connect(self, *, force_login: bool = False, defer_cache_save: bool = False) -> "FirstradeBrokerClient":
+    def connect(
+        self,
+        *,
+        force_login: bool = False,
+        defer_cache_save: bool = False,
+        allow_fresh_login: bool = True,
+    ) -> "FirstradeBrokerClient":
         """Log in or reuse cache; forced callers may defer saving until validation."""
         if defer_cache_save and not force_login:
             raise FirstradeSafetyError("Deferred cache saving requires a forced login.")
+        if force_login and not allow_fresh_login:
+            raise FirstradeSafetyError("Forced login conflicts with cached-only session reuse.")
         self.read_only_transport_enabled = False
-        self.credentials.require_login_fields()
+        if force_login or allow_fresh_login:
+            self.credentials.require_login_fields()
+        elif not self.credentials.username.strip():
+            raise FirstradeCachedSessionError("cache_config_error")
         session_factory = self._session_factory
         account_data_factory = self._account_data_factory
         if session_factory is None or account_data_factory is None:
@@ -326,8 +338,12 @@ class FirstradeBrokerClient:
             session,
             account_data_factory=account_data_factory,
             cookie_dir=cookie_dir,
+            prefer_shared=not allow_fresh_login,
+            persist_refresh=allow_fresh_login,
         ):
             return self
+        if not force_login and not allow_fresh_login:
+            raise FirstradeCachedSessionError("cache_missing_or_stale")
 
         if force_login:
             self._login_for_renewal(session)
@@ -558,24 +574,36 @@ class FirstradeBrokerClient:
             raise FirstradeCachedSessionError("cache_invalid")
         return payload
 
-    def _load_session_cache(self, cookie_dir: Path) -> dict[str, Any] | None:
+    def _load_session_cache(
+        self, cookie_dir: Path, *, prefer_shared: bool = False
+    ) -> dict[str, Any] | None:
+        local_payload: dict[str, Any] | None = None
         path = self._session_cache_path(cookie_dir)
         try:
-            payload = json.loads(path.read_text())
+            candidate = json.loads(path.read_text())
         except (OSError, json.JSONDecodeError):
-            payload = None
-        if self._is_valid_session_cache_payload(payload):
-            return payload
+            candidate = None
+        if self._is_valid_session_cache_payload(candidate):
+            local_payload = candidate
+        if not prefer_shared and local_payload is not None:
+            return local_payload
         store = self._session_state_store()
-        if store is None:
-            return None
-        try:
-            persisted_payload = store.read_json(self._session_state_key())
-        except Exception:
-            return None
-        if self._is_valid_session_cache_payload(persisted_payload):
-            return persisted_payload
-        return None
+        persisted_payload: dict[str, Any] | None = None
+        if store is not None:
+            try:
+                candidate = store.read_json(self._session_state_key())
+            except Exception:
+                candidate = None
+            if self._is_valid_session_cache_payload(candidate):
+                persisted_payload = candidate
+        if persisted_payload is not None and local_payload is not None:
+            return (
+                persisted_payload
+                if float(persisted_payload.get("saved_at") or 0.0)
+                >= float(local_payload.get("saved_at") or 0.0)
+                else local_payload
+            )
+        return persisted_payload if persisted_payload is not None else local_payload
 
     def _is_valid_session_cache_payload(self, payload: Any) -> bool:
         if not isinstance(payload, dict):
@@ -596,8 +624,10 @@ class FirstradeBrokerClient:
         *,
         account_data_factory: Callable[[Any], Any],
         cookie_dir: Path,
+        prefer_shared: bool = False,
+        persist_refresh: bool = True,
     ) -> bool:
-        payload = self._load_session_cache(cookie_dir)
+        payload = self._load_session_cache(cookie_dir, prefer_shared=prefer_shared)
         if not payload:
             return False
         try:
@@ -616,16 +646,22 @@ class FirstradeBrokerClient:
                 if isinstance(cookies, dict) and hasattr(session.session, "cookies"):
                     session.session.cookies.update(cookies)
             account_data = account_data_factory(session)
-        except Exception:
-            try:
-                self._session_cache_path(cookie_dir).unlink()
-            except OSError:
-                pass
+        except Exception as exc:
+            if (
+                not prefer_shared
+                and persist_refresh
+                and not isinstance(exc, (TimeoutError, ConnectionError, OSError))
+            ):
+                try:
+                    self._session_cache_path(cookie_dir).unlink()
+                except OSError:
+                    pass
             return False
         self.session = session
         self.account_data = account_data
         self.session_reused = True
-        self._save_session_cache(cookie_dir)
+        if persist_refresh:
+            self._save_session_cache(cookie_dir)
         return True
 
     def _save_session_cache(self, cookie_dir: Path) -> None:

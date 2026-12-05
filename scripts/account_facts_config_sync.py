@@ -11,8 +11,17 @@ import os
 import re
 import sys
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+_SRC = Path(__file__).resolve().parents[1] / "src"
+if str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+
+from firstrade_platform.console_origin_policy import (  # noqa: E402
+    is_blocked_console_host,
+)
 
 
 ACCOUNT_FACTS_SYNC_PATH = "/api/account-facts/sync"
@@ -63,7 +72,9 @@ def _required(name: str) -> str:
     return value
 
 
-def _parse_console_origin(raw: object, *, allowed_paths: frozenset[str]) -> str:
+def _parse_console_origin(
+    raw: object, *, allowed_paths: frozenset[str], environ: Mapping[str, str] | None = None
+) -> str:
     if not isinstance(raw, str) or not raw or raw != raw.strip():
         raise ConfigSyncError("destination_not_approved")
     if any(ord(char) < 0x20 or ord(char) == 0x7F for char in raw):
@@ -77,6 +88,7 @@ def _parse_console_origin(raw: object, *, allowed_paths: frozenset[str]) -> str:
     if (
         parsed.scheme != "https"
         or not host
+        or is_blocked_console_host(host, environ)
         or parsed.netloc != host
         or parsed.username is not None
         or parsed.password is not None
@@ -94,10 +106,10 @@ def approved_console_origin(environ: Mapping[str, str] | None = None) -> str:
     env = os.environ if environ is None else environ
     raw_origin = env.get(APPROVED_CONSOLE_BASE_URL_ENV)
     if raw_origin is not None and raw_origin != "":
-        return _parse_console_origin(raw_origin, allowed_paths=_EXPLICIT_ORIGIN_PATHS)
+        return _parse_console_origin(raw_origin, allowed_paths=_EXPLICIT_ORIGIN_PATHS, environ=env)
     raw_fallback = env.get(EXECUTION_EVIDENCE_SYNC_URL_ENV)
     if raw_fallback is not None and raw_fallback != "":
-        return _parse_console_origin(raw_fallback, allowed_paths=_FALLBACK_EVIDENCE_PATHS)
+        return _parse_console_origin(raw_fallback, allowed_paths=_FALLBACK_EVIDENCE_PATHS, environ=env)
     raise ConfigSyncError("destination_not_approved")
 
 
