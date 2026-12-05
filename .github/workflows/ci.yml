@@ -166,6 +166,9 @@ jobs:
           set -euo pipefail
           uv run --no-sync ruff check --exclude external .
 
+      - name: Run import-linter architecture contract
+        run: PYTHONPATH=src uv run --no-sync lint-imports
+
       - name: Check QPK pin consistency
         run: |
           set -euo pipefail

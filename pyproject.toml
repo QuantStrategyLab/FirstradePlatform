@@ -31,6 +31,7 @@ test = [
     "pytest-cov",
     "ruff",
     "build",
+    "import-linter==2.17",
 ]
 
 [tool.setuptools]
@@ -49,12 +50,29 @@ testpaths = ["tests"]
 [tool.ruff]
 target-version = "py311"
 line-length = 100
+extend-exclude = ["external"]
 
 [tool.ruff.lint]
-ignore = ["E701", "E702", "E741", "F841", "F821", "B008", "F401", "F601", "E402", "E401"]
+select = ["E4", "E7", "E9", "F", "C901"]
+ignore = ["E701", "E702", "E741", "F841", "F401", "F601", "E402", "E401"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["E402", "F841"]
+"scripts/*.py" = ["C901"]
+"scripts/**/*.py" = ["C901"]
+"src/firstrade_platform/application/account_facts_publisher.py" = ["C901"]
+"src/firstrade_platform/application/account_facts_readonly.py" = ["C901"]
+"src/firstrade_platform/application/execution_service.py" = ["C901"]
+"src/firstrade_platform/application/firstrade_client.py" = ["C901"]
+"src/firstrade_platform/application/paper_execution_command_consumer.py" = ["C901"]
+"src/firstrade_platform/application/rebalance_service.py" = ["C901"]
+"src/firstrade_platform/main.py" = ["C901"]
+"src/firstrade_platform/notifications/digest_snapshot/digest_archive.py" = ["C901"]
+"src/firstrade_platform/notifications/telegram.py" = ["C901"]
+"src/firstrade_platform/notifications/unified.py" = ["C901"]
+"tests/**" = ["E402", "F841", "C901"]
 
 
 [tool.coverage.run]
