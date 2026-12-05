@@ -653,7 +653,7 @@ class FirstradeBrokerClient:
                     isinstance(exc, FirstradeCachedSessionError)
                     and exc.reason_code in {"read_timeout", "read_network_error"}
                 )
-                or type(exc).__module__.startswith(("requests", "urllib3"))
+                or type(exc).__module__.split(".", 1)[0] in {"requests", "urllib3"}
             )
             if (
                 not prefer_shared

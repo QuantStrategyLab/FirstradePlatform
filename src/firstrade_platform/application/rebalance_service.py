@@ -1015,41 +1015,32 @@ def run_strategy_cycle(
             action_done=False,
         )
     else:
-        try:
-            execution_result = execute_value_target_plan(
-                plan=plan,
-                market_data_port=market_data_port,
-                execution_port=execution_port,
-                dry_run_only=settings.dry_run_only,
-                limit_sell_discount=LIMIT_SELL_DISCOUNT,
-                limit_buy_premium=LIMIT_BUY_PREMIUM,
-                limit_buy_premium_by_symbol=LIMIT_BUY_PREMIUM_BY_SYMBOL,
-                max_order_notional_usd=settings.max_order_notional_usd,
-                safe_haven_cash_substitute_threshold_usd=settings.safe_haven_cash_substitute_threshold_usd,
-                cash_only_execution=settings.cash_only_execution,
-                notional_buy_execution=notional_buy_execution_enabled(settings.strategy_profile),
-                fetch_order_status=lambda broker_order_id: client.get_order_status(account, broker_order_id),
-                before_live_submission=(
-                    acquire_submission_claim
-                    if not settings.dry_run_only
-                    else None
-                ),
-                allow_sell_orders=not plan_a_enforced,
-                allowed_buy_symbols=("IBIT",) if plan_a_enforced else None,
-                buy_notional_limit_by_symbol=(
-                    {"IBIT": float(bucket_e_cap.remaining_cap_headroom_usd)}
-                    if plan_a_enforced and bucket_e_cap.active
-                    else None
-                ),
-            )
-        except _PreSubmissionExecutionBlock as block:
-            prior_orders = tuple(getattr(block, "submitted_orders", ()) or ())
-            execution_result = ExecutionCycleResult(
-                submitted_orders=prior_orders,
-                skipped_orders=({"reason": block.reason, **block.details},),
-                action_done=False,
-                broker_submission_done=bool(prior_orders),
-            )
+        execution_result = execute_value_target_plan(
+            plan=plan,
+            market_data_port=market_data_port,
+            execution_port=execution_port,
+            dry_run_only=settings.dry_run_only,
+            limit_sell_discount=LIMIT_SELL_DISCOUNT,
+            limit_buy_premium=LIMIT_BUY_PREMIUM,
+            limit_buy_premium_by_symbol=LIMIT_BUY_PREMIUM_BY_SYMBOL,
+            max_order_notional_usd=settings.max_order_notional_usd,
+            safe_haven_cash_substitute_threshold_usd=settings.safe_haven_cash_substitute_threshold_usd,
+            cash_only_execution=settings.cash_only_execution,
+            notional_buy_execution=notional_buy_execution_enabled(settings.strategy_profile),
+            fetch_order_status=lambda broker_order_id: client.get_order_status(account, broker_order_id),
+            before_live_submission=(
+                acquire_submission_claim
+                if not settings.dry_run_only
+                else None
+            ),
+            allow_sell_orders=not plan_a_enforced,
+            allowed_buy_symbols=("IBIT",) if plan_a_enforced else None,
+            buy_notional_limit_by_symbol=(
+                {"IBIT": float(bucket_e_cap.remaining_cap_headroom_usd)}
+                if plan_a_enforced and bucket_e_cap.active
+                else None
+            ),
+        )
     if execution_result.idempotency_blocked:
         existing_run = read_latest_strategy_run_state(
             store=store,

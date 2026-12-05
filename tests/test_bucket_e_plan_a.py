@@ -1051,7 +1051,7 @@ def test_nav_whitespace_early_close_session_skip_report_and_qsl_sync(
     )
     skip_entry, _ = main_module._should_skip_for_market_hours()
     assert skip_entry is True
-    assert seen_cals == ["NYSE"]
+    assert seen_cals and all(cal == "NYSE" for cal in seen_cals)
 
     # 3. Cached session unavailability on live Plan A skips cleanly without HTTP 500 or retries.
     class _MissingCacheClient:

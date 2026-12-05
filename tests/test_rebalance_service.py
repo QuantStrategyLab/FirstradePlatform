@@ -1869,3 +1869,95 @@ def test_preexisting_submission_claim_still_blocks_after_display_redaction(live_
     assert client.orders == []
     assert store.payloads[key] == claim
     assert not store.writes
+
+
+def test_run_strategy_cycle_blocks_live_ibit_on_central_halt_and_stale_nav(monkeypatch, tmp_path):
+    fixed_now = datetime(2026, 7, 27, 19, 45, tzinfo=timezone.utc)
+    halted_path = tmp_path / "central_halt_true.json"
+    halted_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "qsl.central_halt.v1",
+                "halted": True,
+                "reason": "risk_halt",
+                "updated_at": fixed_now.isoformat().replace("+00:00", "Z"),
+            }
+        ),
+        encoding="utf-8",
+    )
+    clear_path = tmp_path / "central_halt_false.json"
+    clear_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "qsl.central_halt.v1",
+                "halted": False,
+                "updated_at": fixed_now.isoformat().replace("+00:00", "Z"),
+            }
+        ),
+        encoding="utf-8",
+    )
+    stale_nav_path = tmp_path / "stale_unified_nav.json"
+    stale_nav_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "qsl.unified_nav.v1",
+                "as_of": "2026-07-24T19:45:00Z",
+                "unified_investable_nav_usd": 1000.0,
+                "bucket_e_value_usd": 0.0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    class IbitRuntime(FakeStrategyRuntime):
+        profile = "ibit_smart_dca"
+        display_name = "IBIT Smart DCA"
+        managed_symbols = ("IBIT",)
+
+        def evaluate(self, **_kwargs):
+            return SimpleNamespace(
+                decision=StrategyDecision(
+                    positions=(
+                        PositionTarget(symbol="IBIT", target_value=200.0, role="risk"),
+                    ),
+                    diagnostics={"execution_annotations": {"trade_threshold_value": 1.0}},
+                ),
+                metadata={"strategy_profile": self.profile},
+            )
+
+    monkeypatch.setattr(
+        "firstrade_platform.application.rebalance_service.load_strategy_runtime",
+        lambda *_args, **_kwargs: IbitRuntime(),
+    )
+    monkeypatch.setattr(
+        "firstrade_platform.application.rebalance_service._utcnow",
+        lambda: fixed_now,
+    )
+    settings = _runtime_settings_with_persistence(
+        strategy_profile="ibit_smart_dca",
+        dry_run_only=False,
+        live_trading_enabled=True,
+        live_order_ack=True,
+        max_order_notional_usd=None,
+        persist_strategy_runs=True,
+    )
+
+    for halt_uri, nav_uri in ((str(halted_path), str(stale_nav_path)), (str(clear_path), str(stale_nav_path))):
+        client = FakeFirstradeClient(FirstradeCredentials(username="user", password="pass"), live_trading_enabled=True)
+        result = run_strategy_cycle(
+            runtime_settings=settings,
+            bucket_e_settings=BucketERuntimeSettings(
+                central_halt_uri=halt_uri,
+                unified_nav_snapshot_uri=nav_uri,
+                bucket_e_plan_a_enforced=True,
+            ),
+            credentials=FirstradeCredentials(username="user", password="pass"),
+            client_factory=lambda *_a, **_k: client,
+            state_store=FakeStateStore(),
+            env_reader=lambda _name, default=None: default,
+            send_cycle_notification=False,
+            dispatch_plugin_alerts=False,
+        )
+        assert client.orders == []
+        assert result["submitted_orders"] == []
+        assert result["execution_blocked"] is True
