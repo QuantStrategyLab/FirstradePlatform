@@ -647,10 +647,18 @@ class FirstradeBrokerClient:
                     session.session.cookies.update(cookies)
             account_data = account_data_factory(session)
         except Exception as exc:
+            is_transient_error = (
+                isinstance(exc, (TimeoutError, ConnectionError, OSError))
+                or (
+                    isinstance(exc, FirstradeCachedSessionError)
+                    and exc.reason_code in {"read_timeout", "read_network_error"}
+                )
+                or type(exc).__module__.startswith(("requests", "urllib3"))
+            )
             if (
                 not prefer_shared
                 and persist_refresh
-                and not isinstance(exc, (TimeoutError, ConnectionError, OSError))
+                and not is_transient_error
             ):
                 try:
                     self._session_cache_path(cookie_dir).unlink()

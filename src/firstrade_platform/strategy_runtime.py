@@ -30,7 +30,8 @@ from firstrade_platform.strategy_loader import (
 
 _FEATURE_SNAPSHOT_INPUT = "feature_snapshot"
 DCA_PROFILES = frozenset({"nasdaq_sp500_smart_dca", "ibit_smart_dca"})
-IBIT_ZSCORE_EXIT_PROFILE = "ibit_smart_dca"
+IBIT_SMART_DCA_PROFILE = "ibit_smart_dca"
+IBIT_ZSCORE_EXIT_PROFILE = IBIT_SMART_DCA_PROFILE
 
 
 @dataclass(frozen=True)

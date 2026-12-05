@@ -718,7 +718,7 @@ def execute_value_target_plan(
         if (
             side == "buy"
             and allowed_buy_symbol_set is not None
-            and symbol not in allowed_buy_symbol_set
+            and str(symbol).strip().upper() not in allowed_buy_symbol_set
         ):
             skipped.append(
                 {

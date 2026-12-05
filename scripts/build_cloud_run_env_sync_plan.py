@@ -176,6 +176,9 @@ PLATFORM_GENERIC_ENV = (
     "FIRSTRADE_BUCKET_E_BUY_CAP_RATIO",
     "FIRSTRADE_BUCKET_E_TRIM_ALERT_RATIO",
     "FIRSTRADE_BUCKET_E_TRIM_TARGET_RATIO",
+    "FIRSTRADE_BUCKET_E_MAX_CUMULATIVE_COST_USD",
+    "FIRSTRADE_BUCKET_E_SINGLE_TRIM_MAX_USD",
+    "FIRSTRADE_BUCKET_E_AUTO_TRIM_ENABLED",
     "FIRSTRADE_UNIFIED_NAV_SNAPSHOT_URI",
     "FIRSTRADE_UNIFIED_NAV_MAX_AGE_HOURS",
     "FIRSTRADE_CENTRAL_HALT_URI",
@@ -784,8 +787,13 @@ def _reject_retired_console_hosts(
     env_values: Mapping[str, str],
     env: Mapping[str, str] | None = None,
 ) -> None:
-    for name in ("QSL_CONSOLE_BASE_URL", "FIRSTRADE_ACCOUNT_FACTS_SYNC_URL"):
-        value = str(env_values.get(name) or "").strip()
+    checked: list[tuple[str, str]] = [
+        (name, str(env_values.get(name) or "").strip())
+        for name in ("QSL_CONSOLE_BASE_URL", "FIRSTRADE_ACCOUNT_FACTS_SYNC_URL", "EXECUTION_EVIDENCE_SYNC_URL")
+    ]
+    if env is not None and not str(env_values.get("EXECUTION_EVIDENCE_SYNC_URL") or "").strip():
+        checked.append(("EXECUTION_EVIDENCE_SYNC_URL", str(env.get("EXECUTION_EVIDENCE_SYNC_URL") or "").strip()))
+    for name, value in checked:
         if not value:
             continue
         try:
@@ -834,12 +842,12 @@ def _enforce_bucket_e_plan_a_env(
     if bucket_e_mode == "cash_sweep":
         declared_keys: set[str] = set()
         try:
-            from quant_platform_kit.common.strategy_loader import load_strategy_entrypoint_for_profile
+            from firstrade_platform.strategy_loader import load_strategy_entrypoint_for_profile
 
             entrypoint = load_strategy_entrypoint_for_profile(BUCKET_E_PLAN_A_PROFILE)
             default_cfg = getattr(getattr(entrypoint, "manifest", None), "default_config", None) or {}
             declared_keys = set(default_cfg)
-        except Exception:
+        except (KeyError, LookupError, ValueError):
             declared_keys = set()
         if "investment_amount_mode" not in declared_keys:
             raise ValueError(

@@ -515,7 +515,7 @@ class _FakeStore:
         return True
 
 
-def _run_cycle(monkeypatch, *, settings, halt_path, nav_path, dry_run=True, bucket_e_settings=None):
+def _run_cycle(monkeypatch, *, settings, dry_run=True, bucket_e_settings=None):
     client = _FakeClient(None, live_trading_enabled=not dry_run)
     monkeypatch.setattr(rebalance_service, "load_strategy_runtime", lambda *_a, **_k: _FakeRuntime())
     monkeypatch.setattr(rebalance_service, "_utcnow", lambda: FIXED_NOW)
@@ -542,8 +542,6 @@ def test_run_strategy_cycle_blocks_central_halt_before_any_submit(monkeypatch, t
     client, result = _run_cycle(
         monkeypatch,
         settings=settings,
-        halt_path=tmp_path / "central_halt.json",
-        nav_path=tmp_path / "unified_nav.json",
         dry_run=False,
         bucket_e_settings=bucket_e,
     )
@@ -565,8 +563,6 @@ def test_run_strategy_cycle_pauses_bucket_e_buys_without_selling(monkeypatch, tm
     client, result = _run_cycle(
         monkeypatch,
         settings=settings,
-        halt_path=tmp_path / "central_halt.json",
-        nav_path=tmp_path / "unified_nav.json",
         dry_run=True,
         bucket_e_settings=bucket_e,
     )
@@ -590,8 +586,6 @@ def test_run_strategy_cycle_submits_only_ibit_buy(monkeypatch, tmp_path):
     client, result = _run_cycle(
         monkeypatch,
         settings=settings,
-        halt_path=tmp_path / "central_halt.json",
-        nav_path=tmp_path / "unified_nav.json",
         dry_run=True,
         bucket_e_settings=bucket_e,
     )
@@ -854,8 +848,6 @@ def test_rebalance_service_operational_nav_pause_is_retryable_and_idempotency_ke
     _client, stale_result = _run_cycle(
         monkeypatch,
         settings=settings,
-        halt_path=halt_path,
-        nav_path=stale_nav,
         dry_run=False,
         bucket_e_settings=bucket_e,
     )
@@ -868,8 +860,6 @@ def test_rebalance_service_operational_nav_pause_is_retryable_and_idempotency_ke
     _client_cap, cap_result = _run_cycle(
         monkeypatch,
         settings=settings,
-        halt_path=halt_path,
-        nav_path=cap_nav,
         dry_run=False,
         bucket_e_settings=BucketERuntimeSettings(
             central_halt_uri=str(halt_path),
@@ -947,9 +937,12 @@ def test_account_facts_config_sync_rejects_retired_workers_host():
             approved_console_origin({"QSL_CONSOLE_BASE_URL": bad_origin})
     assert (
         approved_console_origin(
-            {"QSL_CONSOLE_BASE_URL": "https://qsl-strategy-switch-console.quantstrategylab.workers.dev"}
+            {
+                "QSL_CONSOLE_BASE_URL": "https://example-console.example.invalid",
+                "QSL_CONSOLE_ALLOWED_HOSTS": "example-console.example.invalid",
+            }
         )
-        == "https://qsl-strategy-switch-console.quantstrategylab.workers.dev"
+        == "https://example-console.example.invalid"
     )
 
 
@@ -995,7 +988,7 @@ def test_build_cloud_run_env_sync_plan_rejects_unsafe_plan_a_schedules_and_env()
         )
 
 
-def test_review_r2_regressions_nav_whitespace_early_close_session_skip_report_and_qsl_sync(
+def test_nav_whitespace_early_close_session_skip_report_and_qsl_sync(
     monkeypatch,
     tmp_path,
 ):
@@ -1054,10 +1047,11 @@ def test_review_r2_regressions_nav_whitespace_early_close_session_skip_report_an
     monkeypatch.setattr(
         main_module,
         "is_market_open_now",
-        lambda **kw: (seen_cals.append(kw.get("calendar_name")) or orig_open(**kw)),
+        lambda **kw: (seen_cals.append(kw.get("calendar_name")) or False),
     )
     skip_entry, _ = main_module._should_skip_for_market_hours()
-    assert skip_entry is True or seen_cals[-1] == "NYSE"
+    assert skip_entry is True
+    assert seen_cals == ["NYSE"]
 
     # 3. Cached session unavailability on live Plan A skips cleanly without HTTP 500 or retries.
     class _MissingCacheClient:
@@ -1120,7 +1114,7 @@ def test_review_r2_regressions_nav_whitespace_early_close_session_skip_report_an
     # 5. build_sync_plan rejects QSL_FIRSTRADE_CASH_ONLY_EXECUTION=false & QSL_DCA_MODE=cash_sweep and marks unset QSL_* for removal.
     runtime_target_payload = {
         "platform_id": "firstrade",
-        "service_name": "ft-ibit-svc",
+        "service_name": "example-bucket-e-svc",
         "strategy_profile": "ibit_smart_dca",
         "execution_mode": "paper",
         "dry_run_only": True,
@@ -1138,7 +1132,7 @@ def test_review_r2_regressions_nav_whitespace_early_close_session_skip_report_an
         "FIRSTRADE_ACCOUNT_SCOPE": "US",
         "QSL_CONSOLE_BASE_URL": "https://console.example.test",
         "CLOUD_RUN_REGION": "us-central1",
-        "CLOUD_RUN_SERVICE": "ft-ibit-svc",
+        "CLOUD_RUN_SERVICE": "example-bucket-e-svc",
         "EXECUTION_REPORT_GCS_URI": "gs://example-bucket/reports",
     }
     plan = build_sync_plan(base_sync_env)
@@ -1182,7 +1176,7 @@ def test_review_r2_regressions_nav_whitespace_early_close_session_skip_report_an
         )
 
 
-def test_review_r4_hardening_regressions(tmp_path, monkeypatch):
+def test_plan_a_hardening_guards(tmp_path, monkeypatch):
     import json as _json
     import firstrade_platform.main as main_module
     import firstrade_platform.market_hours as market_hours_mod
@@ -1474,10 +1468,10 @@ def test_review_r4_hardening_regressions(tmp_path, monkeypatch):
             {
                 "targets": [
                     {
-                        "service": "ft-ibit-svc",
+                        "service": "example-bucket-e-svc",
                         "runtime_target": {
                             "platform_id": "firstrade",
-                            "service_name": "ft-ibit-svc",
+                            "service_name": "example-bucket-e-svc",
                             "strategy_profile": "ibit_smart_dca",
                             "execution_mode": "paper",
                             "dry_run_only": True,
@@ -1489,7 +1483,7 @@ def test_review_r4_hardening_regressions(tmp_path, monkeypatch):
                 ]
             }
         ),
-        "CLOUD_RUN_SERVICE": "ft-ibit-svc",
+        "CLOUD_RUN_SERVICE": "example-bucket-e-svc",
         "NOTIFY_LANG": "en",
         "FIRSTRADE_DRY_RUN_ONLY": "true",
         "FIRSTRADE_PERSIST_STRATEGY_RUNS": "false",
@@ -1521,7 +1515,7 @@ def test_review_r4_hardening_regressions(tmp_path, monkeypatch):
         )
 
 
-def test_review_r6_regressions(monkeypatch, tmp_path):
+def test_plan_a_notional_buy_freshness_cache_and_schedule_guards(monkeypatch, tmp_path):
     import os
     from pathlib import Path
     import subprocess
@@ -1681,7 +1675,7 @@ def test_review_r6_regressions(monkeypatch, tmp_path):
     assert stdlib_probe.returncode == 0, stdlib_probe.stderr
 
 
-def test_review_r7_regressions(monkeypatch, tmp_path):
+def test_plan_a_caps_settled_cash_trim_alerts_and_auth_guards(monkeypatch, tmp_path):
     import os
     from pathlib import Path
     import subprocess
@@ -1906,8 +1900,146 @@ def test_review_r7_regressions(monkeypatch, tmp_path):
             runtime_target={"scheduler": {"main_time": "0 21 25-29 * *"}},
             env={}, per_service_mode=False, strategy_profile="ibit_smart_dca",
         )
+    import firstrade_platform.strategy_loader as strategy_loader_module
+
+    class _LegacyManifest:
+        default_config = {"dca_mode": "fixed"}
+
+    class _LegacyEntrypoint:
+        manifest = _LegacyManifest()
+
+    monkeypatch.setattr(
+        strategy_loader_module,
+        "load_strategy_entrypoint_for_profile",
+        lambda _profile: _LegacyEntrypoint(),
+    )
     with pytest.raises(ValueError, match="not supported"):
         _enforce_bucket_e_plan_a_env(
             service_name="svc",
             env_values={"FIRSTRADE_BUCKET_E_INVESTMENT_AMOUNT_MODE": "cash_sweep"},
         )
+
+
+def test_plan_a_sync_env_keys_buying_power_cache_and_mid_cycle_halt(monkeypatch, tmp_path):
+    import time
+
+    from scripts.build_cloud_run_env_sync_plan import (
+        OPTIONAL_TARGET_ENV,
+        _reject_retired_console_hosts,
+    )
+    from firstrade_platform.application.execution_service import execute_value_target_plan
+    from firstrade_platform.application.firstrade_client import (
+        FirstradeBrokerClient,
+        FirstradeCachedSessionError,
+    )
+    from firstrade_platform.application.runtime_broker_adapters import _resolve_buying_power
+
+    # 1. Cumulative cost, single-trim, and auto-trim env keys are managed by OPTIONAL_TARGET_ENV.
+    for key in (
+        "FIRSTRADE_BUCKET_E_MAX_CUMULATIVE_COST_USD",
+        "FIRSTRADE_BUCKET_E_SINGLE_TRIM_MAX_USD",
+        "FIRSTRADE_BUCKET_E_AUTO_TRIM_ENABLED",
+    ):
+        assert key in OPTIONAL_TARGET_ENV
+
+    # 2. _reject_retired_console_hosts rejects blocked workers.dev in EXECUTION_EVIDENCE_SYNC_URL.
+    with pytest.raises(ValueError, match="EXECUTION_EVIDENCE_SYNC_URL"):
+        _reject_retired_console_hosts(
+            service_name="example-bucket-e-svc",
+            env_values={},
+            env={"EXECUTION_EVIDENCE_SYNC_URL": "https://retired-tenant.workers.dev"},
+        )
+
+    # 3. _resolve_buying_power never overstates cash when cash_balance is None and reported_buying_power < settled_cash.
+    assert (
+        _resolve_buying_power(
+            cash_balance=None,
+            reported_buying_power=100.0,
+            settled_cash=1000.0,
+            cash_only_execution=True,
+        )
+        == pytest.approx(100.0)
+    )
+
+    # 4. _try_cached_session preserves local session cache on FirstradeCachedSessionError('read_timeout').
+    cookie_dir = tmp_path / "cookies"
+    cookie_dir.mkdir()
+    client = FirstradeBrokerClient(FirstradeCredentials(username="u", password="p", reuse_session=True))
+    cache_path = client._session_cache_path(cookie_dir)
+    cache_path.write_text(
+        json.dumps({"ftat": "tok", "sid": "sid", "saved_at": time.time()}),
+        encoding="utf-8",
+    )
+
+    class _DummySession:
+        def build_session_from_tokens(self, _payload):
+            return None
+
+    reused = client._try_cached_session(
+        _DummySession(),
+        account_data_factory=lambda _s: (_ for _ in ()).throw(FirstradeCachedSessionError("read_timeout")),
+        cookie_dir=cookie_dir,
+        prefer_shared=False,
+        persist_refresh=True,
+    )
+    assert reused is False
+    assert cache_path.exists()
+
+    # 5. Mid-cycle halt after first order submitted preserves submitted_orders and normalizes mixed-case buy symbol.
+    from types import SimpleNamespace
+
+    submitted_calls = []
+
+    class _MarketData:
+        def get_quote(self, symbol):
+            return SimpleNamespace(symbol=symbol, last_price=50.0)
+
+    class _ExecPort:
+        def submit_order(self, intent):
+            submitted_calls.append(intent.symbol)
+            return SimpleNamespace(
+                symbol=intent.symbol,
+                side=intent.side,
+                quantity=intent.quantity,
+                status="filled",
+                broker_order_id=f"OID-{len(submitted_calls)}",
+                raw_payload={},
+            )
+
+    gate_calls = {"count": 0}
+
+    def _halt_on_second_order():
+        gate_calls["count"] += 1
+        if gate_calls["count"] >= 2:
+            raise rebalance_service._PreSubmissionExecutionBlock(
+                rebalance_service.CENTRAL_HALT_SKIP_REASON,
+                {"central_halt": {"halted": True}},
+            )
+        return True
+
+    plan = {
+        "allocation": {
+            "targets": {"ibit": 200.0, "ZZZ": 200.0},
+        },
+        "portfolio": {
+            "market_values": {"ibit": 0.0, "ZZZ": 0.0},
+            "liquid_cash": 1000.0,
+            "positions": {},
+        },
+        "execution": {
+            "investable_cash": 1000.0,
+            "current_min_trade": 10.0,
+        },
+    }
+    res = execute_value_target_plan(
+        plan=plan,
+        market_data_port=_MarketData(),
+        execution_port=_ExecPort(),
+        dry_run_only=False,
+        before_live_submission=_halt_on_second_order,
+        allowed_buy_symbols=("IBIT", "ZZZ"),
+    )
+    assert len(res.submitted_orders) == 1
+    assert res.submitted_orders[0]["symbol"] in {"IBIT", "ZZZ"}
+    assert res.broker_submission_done is True
+    assert res.skipped_orders[0]["reason"] == rebalance_service.CENTRAL_HALT_SKIP_REASON

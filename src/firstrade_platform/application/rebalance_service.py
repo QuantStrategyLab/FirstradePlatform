@@ -637,9 +637,12 @@ def run_strategy_cycle(
         now=now,
     )
     central_halt_uri = getattr(settings, "central_halt_uri", bucket_e.central_halt_uri)
+    resolved_central_halt_max_age_seconds = int(
+        getattr(settings, "central_halt_max_age_seconds", bucket_e.central_halt_max_age_seconds)
+    )
     central_halt = load_central_halt_decision(
         uri=central_halt_uri,
-        max_age_seconds=int(getattr(settings, "central_halt_max_age_seconds", bucket_e.central_halt_max_age_seconds)),
+        max_age_seconds=resolved_central_halt_max_age_seconds,
         now=now,
     ) if (central_halt_uri or (plan_a_enforced and live_execution)) else None
 
@@ -976,7 +979,7 @@ def run_strategy_cycle(
         if central_halt_uri or (plan_a_enforced and not settings.dry_run_only):
             refreshed_halt = load_central_halt_decision(
                 uri=central_halt_uri,
-                max_age_seconds=bucket_e.central_halt_max_age_seconds,
+                max_age_seconds=resolved_central_halt_max_age_seconds,
                 now=_utcnow(),
             )
             if refreshed_halt.halted:
@@ -1040,10 +1043,12 @@ def run_strategy_cycle(
                 ),
             )
         except _PreSubmissionExecutionBlock as block:
+            prior_orders = tuple(getattr(block, "submitted_orders", ()) or ())
             execution_result = ExecutionCycleResult(
-                submitted_orders=(),
+                submitted_orders=prior_orders,
                 skipped_orders=({"reason": block.reason, **block.details},),
                 action_done=False,
+                broker_submission_done=bool(prior_orders),
             )
     if execution_result.idempotency_blocked:
         existing_run = read_latest_strategy_run_state(

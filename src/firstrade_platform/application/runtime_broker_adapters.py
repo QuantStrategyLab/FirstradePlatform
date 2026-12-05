@@ -124,13 +124,13 @@ def _resolve_buying_power(
 ) -> float | None:
     if not cash_only_execution:
         return reported_buying_power if reported_buying_power is not None else cash_balance
-    if cash_balance is None:
-        return max(0.0, float(settled_cash)) if settled_cash is not None else None
-    candidates = [float(cash_balance)]
-    if reported_buying_power is not None:
-        candidates.append(float(reported_buying_power))
-    if settled_cash is not None:
-        candidates.append(float(settled_cash))
+    if cash_balance is None and settled_cash is None:
+        return None
+    candidates = [
+        float(value)
+        for value in (cash_balance, reported_buying_power, settled_cash)
+        if value is not None
+    ]
     return max(0.0, min(candidates))
 
 
