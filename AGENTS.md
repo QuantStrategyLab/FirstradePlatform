@@ -30,6 +30,7 @@ the CI-only setup steps.
 python -m pip install --upgrade pip uv
 uv sync --frozen --extra test
 uv run --no-sync ruff check --exclude external .
+PYTHONPATH=src uv run --no-sync lint-imports
 uv run --no-sync python -m pytest -q
 ```
 
