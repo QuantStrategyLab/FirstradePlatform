@@ -8,20 +8,38 @@ through Firstrade-specific ports.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from firstrade_platform.application.bucket_e_cap import (
+    CAP_REACHED_REASON,
+    FUTURE_REASON,
+    INVALID_REASON,
+    NONPOSITIVE_REASON,
+    STALE_REASON,
+    UNREADABLE_REASON,
+    URI_MISSING_REASON,
+    evaluate_bucket_e_cap,
+    with_trim_share_estimate,
+)
 from firstrade_platform.application.execution_service import (
+    BUCKET_E_PLAN_A_BUY_CAP_PAUSED_REASON,
+    BUCKET_E_PLAN_A_BUY_IBIT_ONLY_REASON,
+    ExecutionCycleResult,
     execute_value_target_plan,
     substitute_small_safe_haven_targets_with_cash,
 )
+from firstrade_platform.central_halt_guard import load_central_halt_decision
 from firstrade_platform.application.firstrade_client import (
     FirstradeBrokerClient,
+    FirstradeCachedSessionError,
     FirstradeCredentials,
     FirstradePlatformError,
     mask_account_id,
@@ -68,21 +86,55 @@ from quant_platform_kit.notifications.strategy_plugin_alerts import (
 )
 from quant_platform_kit.common.runtime_inputs import build_strategy_evaluation_inputs
 from quant_platform_kit.strategy_lifecycle.performance_monitor import try_record_platform_execution
-from firstrade_platform.runtime_config_support import IBIT_SMART_DCA_PROFILE, PlatformRuntimeSettings, load_platform_runtime_settings
+from firstrade_platform.market_hours import is_market_open_now
+from firstrade_platform.runtime_config_support import (
+    BucketERuntimeSettings,
+    IBIT_SMART_DCA_PROFILE,
+    PlatformRuntimeSettings,
+    load_bucket_e_runtime_settings,
+    load_platform_runtime_settings,
+)
 from firstrade_platform.runtime_execution_policy import dca_execution_unsupported_reason, notional_buy_execution_enabled
+from quant_platform_kit.common.us_equity_sessions import Session, session_gate
 from us_equity_strategies.signals import resolve_external_market_signal_inputs
 from firstrade_platform.strategy_runtime import load_strategy_runtime
+
+_MARKET_CALENDAR = os.getenv("FIRSTRADE_MARKET_CALENDAR", "NYSE")
+_MARKET_TIMEZONE = os.getenv("FIRSTRADE_MARKET_TIMEZONE", "America/New_York")
 
 LIMIT_SELL_DISCOUNT = 0.995
 LIMIT_BUY_PREMIUM = 1.005
 DEFAULT_LIMIT_BUY_PREMIUM_BY_SYMBOL = {"SOXL": 1.015, "TQQQ": 1.010}
+BUCKET_E_OPERATIONAL_PAUSE_REASONS = frozenset(
+    {
+        URI_MISSING_REASON,
+        UNREADABLE_REASON,
+        INVALID_REASON,
+        STALE_REASON,
+        FUTURE_REASON,
+        NONPOSITIVE_REASON,
+    }
+)
 BROKER_EXECUTION_BLOCKING_SKIP_REASONS = frozenset(
     {
         *DEFAULT_EXECUTION_BLOCKING_SKIP_REASONS,
         "broker_rejected",
         "fractional_trading_disclosure_required",
+        "central_halt",
+        "market_closed",
+        *BUCKET_E_OPERATIONAL_PAUSE_REASONS,
     }
 )
+CENTRAL_HALT_SKIP_REASON = "central_halt"
+
+
+class _PreSubmissionExecutionBlock(Exception):
+    """Raised before claiming/submitting a live order when execution must retry later."""
+
+    def __init__(self, reason: str, details: Mapping[str, Any] | None = None) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.details = dict(details or {})
 
 
 def _load_limit_buy_premium_by_symbol(*env_names: str) -> dict[str, float]:
@@ -217,16 +269,40 @@ def build_market_inputs(
     return inputs
 
 
+def _attach_bucket_e_fields(
+    result: dict[str, Any],
+    *,
+    bucket_e_cap: Any,
+    central_halt: Any,
+) -> None:
+    if bucket_e_cap.active:
+        result["bucket_e_cap"] = bucket_e_cap.as_dict()
+        result["trim_alert_triggered"] = bucket_e_cap.trim_alert_triggered
+        result["bucket_e_buy_paused"] = bucket_e_cap.buy_paused
+    if central_halt is not None:
+        result["central_halt"] = central_halt.as_dict()
+
+
 def _connect_client(
     *,
     credentials: FirstradeCredentials,
     live_trading_enabled: bool,
+    allow_fresh_login: bool = True,
     client_factory: Callable[..., FirstradeBrokerClient] = FirstradeBrokerClient,
 ) -> FirstradeBrokerClient:
-    return client_factory(
+    client = client_factory(
         credentials,
         live_trading_enabled=live_trading_enabled,
-    ).connect()
+    )
+    if allow_fresh_login:
+        return client.connect()
+    try:
+        params = inspect.signature(client.connect).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "allow_fresh_login" in params:
+        return client.connect(allow_fresh_login=False)
+    raise FirstradeCachedSessionError("cache_only_unsupported_client")
 
 
 def _runtime_target_account_selector(runtime_target: object) -> str | None:
@@ -324,7 +400,7 @@ def _should_publish_cycle_notification(result: Mapping[str, Any]) -> bool:
         "error", "errors", "strategy_run_persistence_error", "strategy_plugin_error",
         "strategy_plugin_alert_error", "pending_reconciliation", "orders_pending_count",
         "execution_blocked", "execution_blocking_skips", "auth_expired",
-    ))):
+    )) or (result.get("trim_alert_triggered") and result.get("dry_run_only") is not True)):
         return True
     suppressed = bool(result.get("notification_suppressed_by_policy"))
     repeat_funding = result.get("notification_suppressed_reason") == "repeat_funding_blocked"
@@ -360,7 +436,9 @@ def _should_publish_cycle_notification(result: Mapping[str, Any]) -> bool:
         return independent_attention
     if result.get("error") or result.get("ok") is False:
         return True
-    if result.get("execution_blocked") or result.get("execution_blocking_skips"):
+    if result.get("execution_blocked") or result.get("execution_blocking_skips") or result.get("auth_expired"):
+        return True
+    if result.get("trim_alert_triggered") and result.get("dry_run_only") is not True:
         return True
     # Healthy zero-order cycles and successful previews retain their report/log
     # evidence without a separate message. Incomplete outcomes stay visible.
@@ -524,10 +602,49 @@ def run_strategy_cycle(
     send_cycle_notification: bool = True,
     dispatch_plugin_alerts: bool = True,
     verified_account_callback: Callable[[str], None] | None = None,
+    bucket_e_settings: BucketERuntimeSettings | None = None,
 ) -> dict[str, Any]:
     now = _utcnow()
     settings = runtime_settings or load_platform_runtime_settings(project_id_resolver=get_project_id)
+    bucket_e = bucket_e_settings or load_bucket_e_runtime_settings()
     translator = build_translator(settings.notify_lang)
+    plan_a_enforced = bool(
+        getattr(settings, "bucket_e_plan_a_enforced", bucket_e.bucket_e_plan_a_enforced)
+        or settings.strategy_profile == IBIT_SMART_DCA_PROFILE
+    )
+    live_execution = not bool(settings.dry_run_only)
+    unified_nav_uri = getattr(settings, "unified_nav_snapshot_uri", bucket_e.unified_nav_snapshot_uri)
+    bucket_e_cap = evaluate_bucket_e_cap(
+        snapshot_uri=unified_nav_uri,
+        buy_cap_ratio=float(getattr(settings, "bucket_e_buy_cap_ratio", bucket_e.bucket_e_buy_cap_ratio)),
+        trim_alert_ratio=float(getattr(settings, "bucket_e_trim_alert_ratio", bucket_e.bucket_e_trim_alert_ratio)),
+        trim_target_ratio=float(getattr(settings, "bucket_e_trim_target_ratio", bucket_e.bucket_e_trim_target_ratio)),
+        max_age_hours=float(getattr(settings, "unified_nav_max_age_hours", bucket_e.unified_nav_max_age_hours)),
+        max_cumulative_cost_usd=getattr(
+            settings,
+            "bucket_e_max_cumulative_cost_usd",
+            bucket_e.bucket_e_max_cumulative_cost_usd,
+        ),
+        single_trim_max_usd=getattr(
+            settings,
+            "bucket_e_single_trim_max_usd",
+            bucket_e.bucket_e_single_trim_max_usd,
+        ),
+        auto_trim_enabled=bool(
+            getattr(settings, "bucket_e_auto_trim_enabled", bucket_e.bucket_e_auto_trim_enabled)
+        ),
+        required=bool(unified_nav_uri or (plan_a_enforced and live_execution)),
+        now=now,
+    )
+    central_halt_uri = getattr(settings, "central_halt_uri", bucket_e.central_halt_uri)
+    resolved_central_halt_max_age_seconds = int(
+        getattr(settings, "central_halt_max_age_seconds", bucket_e.central_halt_max_age_seconds)
+    )
+    central_halt = load_central_halt_decision(
+        uri=central_halt_uri,
+        max_age_seconds=resolved_central_halt_max_age_seconds,
+        now=now,
+    ) if (central_halt_uri or (plan_a_enforced and live_execution)) else None
 
     def log_message(message: str) -> None:
         print(message, flush=True)
@@ -558,11 +675,44 @@ def run_strategy_cycle(
     resolved_credentials = credentials or FirstradeCredentials.from_env(env_reader)
     store = state_store or build_gcs_state_store_from_env(env_reader)
     persist_strategy_runs = bool(settings.persist_strategy_runs and store is not None)
-    client = _connect_client(
-        credentials=resolved_credentials,
-        live_trading_enabled=settings.live_trading_enabled,
-        client_factory=client_factory,
-    )
+    try:
+        client = _connect_client(
+            credentials=resolved_credentials,
+            live_trading_enabled=settings.live_trading_enabled,
+            allow_fresh_login=not (plan_a_enforced and not settings.dry_run_only),
+            client_factory=client_factory,
+        )
+    except FirstradeCachedSessionError as exc:
+        if not (plan_a_enforced and not settings.dry_run_only):
+            raise
+        result = {
+            "ok": True,
+            "status": "skipped",
+            "skip_reason": exc.reason_code,
+            "auth_expired": True,
+            "api_kind": "unofficial-reverse-engineered",
+            "strategy_profile": settings.strategy_profile,
+            "strategy_display_name": settings.strategy_display_name,
+            "dry_run_only": settings.dry_run_only,
+            "live_trading_enabled": settings.live_trading_enabled,
+            "session_reused": False,
+            "submitted_orders": [],
+            "skipped_orders": [{"reason": exc.reason_code}],
+            "action_done": False,
+            "strategy_run_stage": "NO_ACTION",
+            **empty_strategy_plugin_alert_report_fields(),
+        }
+        _attach_bucket_e_fields(
+            result,
+            bucket_e_cap=bucket_e_cap,
+            central_halt=central_halt,
+        )
+        return attach_strategy_plugin_result(
+            result,
+            signals=strategy_plugin_signals,
+            error=strategy_plugin_error,
+            translator=translator,
+        )
     print(f"Firstrade session reused={bool(getattr(client, 'session_reused', False))}", flush=True)
     account = (
         _select_runtime_target_account(client, expected_account)
@@ -571,9 +721,16 @@ def run_strategy_cycle(
     )
     if expected_account is not None and verified_account_callback is not None:
         verified_account_callback(account)
+    bucket_e_runtime_overrides = (
+        {"remaining_cap_headroom_usd": float(bucket_e_cap.remaining_cap_headroom_usd)}
+        if plan_a_enforced and bucket_e_cap.active
+        else None
+    )
     strategy_runtime = load_strategy_runtime(
         settings.strategy_profile,
         runtime_settings=settings,
+        runtime_overrides=bucket_e_runtime_overrides,
+        bucket_e_settings=bucket_e,
         logger=log_message,
     )
     broker_adapters = build_runtime_broker_adapters(
@@ -591,6 +748,30 @@ def run_strategy_cycle(
     execution_port = broker_adapters.build_execution_port()
     snapshot = portfolio_port.get_portfolio_snapshot()
     snapshot = attach_strategy_plugin_metadata(snapshot, strategy_plugin_signals)
+    if bucket_e_cap.active and bucket_e_cap.trim_alert_triggered:
+        ibit_price_usd: float | None = None
+        try:
+            quote = market_data_port.get_quote("IBIT")
+            if quote is not None and getattr(quote, "last_price", None):
+                ibit_price_usd = float(quote.last_price)
+        except Exception:
+            ibit_price_usd = None
+        if ibit_price_usd is None or ibit_price_usd <= 0.0:
+            positions = getattr(snapshot, "positions", None) or ()
+            pos = None
+            if isinstance(positions, Mapping):
+                pos = positions.get("IBIT")
+            else:
+                for candidate in positions:
+                    if str(getattr(candidate, "symbol", "") or "").strip().upper() == "IBIT":
+                        pos = candidate
+                        break
+            if pos is not None:
+                qty = float(getattr(pos, "quantity", 0.0) or 0.0)
+                mv = float(getattr(pos, "market_value", 0.0) or 0.0)
+                if qty > 0.0 and mv > 0.0:
+                    ibit_price_usd = mv / qty
+        bucket_e_cap = with_trim_share_estimate(bucket_e_cap, ibit_price_usd)
 
     available_inputs = set(strategy_runtime.runtime_adapter.available_inputs)
     benchmark_symbol = str(strategy_runtime.merged_runtime_config.get("benchmark_symbol", "QQQ"))
@@ -710,6 +891,11 @@ def run_strategy_cycle(
             }
             if strategy_run_persistence_error:
                 result["strategy_run_persistence_error"] = strategy_run_persistence_error
+            _attach_bucket_e_fields(
+                result,
+                bucket_e_cap=bucket_e_cap,
+                central_halt=central_halt,
+            )
             return attach_strategy_plugin_result(
                 result,
                 signals=strategy_plugin_signals,
@@ -759,11 +945,49 @@ def run_strategy_cycle(
     submission_claim_acquired = False
 
     def acquire_submission_claim() -> bool:
-        nonlocal submission_claim_acquired
+        nonlocal submission_claim_acquired, central_halt
         if not persist_strategy_runs:
             raise ValueError(
                 "Live submission requires enabled strategy-run persistence and a durable state store."
             )
+        check_now = _utcnow()
+        try:
+            _session, session_allowed = session_gate(
+                check_now.astimezone(ZoneInfo("America/New_York")),
+                enabled_sessions=frozenset({Session.REGULAR}),
+            )
+        except Exception as exc:
+            raise _PreSubmissionExecutionBlock(
+                "market_closed",
+                {"market_hours_check_error": f"{type(exc).__name__}: {exc}"},
+            ) from exc
+        market_open = is_market_open_now(
+            calendar_name="NYSE",
+            timezone_name="America/New_York",
+            now=check_now,
+        )
+        market_error = None
+        if isinstance(market_open, tuple):
+            market_open, market_error = market_open
+        if not session_allowed or not market_open:
+            details = (
+                {"market_hours_check_error": f"{type(market_error).__name__}: {market_error}"}
+                if market_error is not None
+                else {}
+            )
+            raise _PreSubmissionExecutionBlock("market_closed", details)
+        if central_halt_uri or (plan_a_enforced and not settings.dry_run_only):
+            refreshed_halt = load_central_halt_decision(
+                uri=central_halt_uri,
+                max_age_seconds=resolved_central_halt_max_age_seconds,
+                now=_utcnow(),
+            )
+            if refreshed_halt.halted:
+                central_halt = refreshed_halt
+                raise _PreSubmissionExecutionBlock(
+                    CENTRAL_HALT_SKIP_REASON,
+                    {"central_halt": refreshed_halt.as_dict()},
+                )
         if submission_claim_acquired:
             return True
         submission_claim_acquired = claim_live_strategy_run(
@@ -775,25 +999,48 @@ def run_strategy_cycle(
         )
         return submission_claim_acquired
 
-    execution_result = execute_value_target_plan(
-        plan=plan,
-        market_data_port=market_data_port,
-        execution_port=execution_port,
-        dry_run_only=settings.dry_run_only,
-        limit_sell_discount=LIMIT_SELL_DISCOUNT,
-        limit_buy_premium=LIMIT_BUY_PREMIUM,
-        limit_buy_premium_by_symbol=LIMIT_BUY_PREMIUM_BY_SYMBOL,
-        max_order_notional_usd=settings.max_order_notional_usd,
-        safe_haven_cash_substitute_threshold_usd=settings.safe_haven_cash_substitute_threshold_usd,
-        cash_only_execution=settings.cash_only_execution,
-        notional_buy_execution=notional_buy_execution_enabled(settings.strategy_profile),
-        fetch_order_status=lambda broker_order_id: client.get_order_status(account, broker_order_id),
-        before_live_submission=(
-            acquire_submission_claim
-            if not settings.dry_run_only
-            else None
-        ),
-    )
+    if plan_a_enforced:
+        plan.setdefault("execution", {})["bucket_e_plan_a_enforced"] = True
+    if bucket_e_cap.active:
+        plan.setdefault("execution", {})["bucket_e_cap"] = bucket_e_cap.as_dict()
+    if central_halt is not None and central_halt.halted:
+        execution_result = ExecutionCycleResult(
+            submitted_orders=(),
+            skipped_orders=(
+                {
+                    "reason": CENTRAL_HALT_SKIP_REASON,
+                    "central_halt": central_halt.as_dict(),
+                },
+            ),
+            action_done=False,
+        )
+    else:
+        execution_result = execute_value_target_plan(
+            plan=plan,
+            market_data_port=market_data_port,
+            execution_port=execution_port,
+            dry_run_only=settings.dry_run_only,
+            limit_sell_discount=LIMIT_SELL_DISCOUNT,
+            limit_buy_premium=LIMIT_BUY_PREMIUM,
+            limit_buy_premium_by_symbol=LIMIT_BUY_PREMIUM_BY_SYMBOL,
+            max_order_notional_usd=settings.max_order_notional_usd,
+            safe_haven_cash_substitute_threshold_usd=settings.safe_haven_cash_substitute_threshold_usd,
+            cash_only_execution=settings.cash_only_execution,
+            notional_buy_execution=notional_buy_execution_enabled(settings.strategy_profile),
+            fetch_order_status=lambda broker_order_id: client.get_order_status(account, broker_order_id),
+            before_live_submission=(
+                acquire_submission_claim
+                if not settings.dry_run_only
+                else None
+            ),
+            allow_sell_orders=not plan_a_enforced,
+            allowed_buy_symbols=("IBIT",) if plan_a_enforced else None,
+            buy_notional_limit_by_symbol=(
+                {"IBIT": float(bucket_e_cap.remaining_cap_headroom_usd)}
+                if plan_a_enforced and bucket_e_cap.active
+                else None
+            ),
+        )
     if execution_result.idempotency_blocked:
         existing_run = read_latest_strategy_run_state(
             store=store,
@@ -827,6 +1074,11 @@ def run_strategy_cycle(
         }
         if strategy_run_persistence_error:
             result["strategy_run_persistence_error"] = strategy_run_persistence_error
+        _attach_bucket_e_fields(
+            result,
+            bucket_e_cap=bucket_e_cap,
+            central_halt=central_halt,
+        )
         return attach_strategy_plugin_result(
             result,
             signals=strategy_plugin_signals,
@@ -836,6 +1088,18 @@ def run_strategy_cycle(
     submitted_orders = list(execution_result.submitted_orders)
     skipped_orders = list(execution_result.skipped_orders)
     execution_notes = list(execution_result.execution_notes)
+    if (
+        plan_a_enforced
+        and bucket_e_cap.buy_paused
+        and bucket_e_cap.pause_reason in BUCKET_E_OPERATIONAL_PAUSE_REASONS
+        and not submitted_orders
+    ):
+        skipped_orders.append(
+            {
+                "reason": str(bucket_e_cap.pause_reason),
+                "bucket_e_cap": bucket_e_cap.as_dict(),
+            }
+        )
     decision_diagnostics = dict(getattr(evaluation.decision, "diagnostics", {}) or {})
     strategy_funding_shortfall = (
         not submitted_orders
@@ -871,6 +1135,9 @@ def run_strategy_cycle(
             action_done=execution_result.action_done,
         )
     )
+    signal_metadata = dict(getattr(evaluation, "metadata", None) or {})
+    if bucket_e_cap.active:
+        signal_metadata["bucket_e_cap"] = bucket_e_cap.as_dict()
     signal_snapshot = build_signal_snapshot(
         platform="firstrade",
         strategy_profile=strategy_runtime.profile,
@@ -879,7 +1146,7 @@ def run_strategy_cycle(
             "latest_price_source": "firstrade_ohlc_with_live_quote_overlay",
         },
         allocation=plan.get("allocation", {}),
-        metadata=getattr(evaluation, "metadata", None),
+        metadata=signal_metadata,
     )
     print("signal_snapshot " + json.dumps(signal_snapshot, ensure_ascii=False), flush=True)
     result = {
@@ -916,14 +1183,27 @@ def run_strategy_cycle(
             len(submitted_orders) if execution_result.pending_reconciliation else 0
         ),
     }
+    if bucket_e_cap.active:
+        result["bucket_e_cap"] = bucket_e_cap.as_dict()
+        result["trim_alert_triggered"] = bucket_e_cap.trim_alert_triggered
+        result["bucket_e_buy_paused"] = bucket_e_cap.buy_paused
+    if central_halt is not None:
+        result["central_halt"] = central_halt.as_dict()
     if dispatch_plugin_alerts:
         from firstrade_platform.notifications.digest_snapshot.digest_candidates import routine_observation_counts
         result["routine_observation_counts"] = routine_observation_counts(strategy_plugin_signals)
     if execution_blocked:
+        market_closed_only = all(
+            str(item.get("reason") or "") == "market_closed" for item in blocking_skips
+        )
         result["execution_blocked"] = True
-        result["execution_block_retryable"] = not submission_claim_acquired
+        result["execution_block_retryable"] = (not submission_claim_acquired) and (
+            not market_closed_only
+        )
         result["execution_blocking_skips"] = blocking_skips
-        if not expected_funding_skip:
+        if market_closed_only:
+            result["skip_reason"] = "market_closed"
+        if not expected_funding_skip and not market_closed_only:
             result["error"] = "Strategy execution blocked; see execution_blocking_skips."
     if funding_blocked:
         result["funding_blocked"] = True
