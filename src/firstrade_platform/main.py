@@ -129,7 +129,7 @@ _ACCOUNT_FACTS_LOG_REASONS = frozenset({
     "sync_rejected", "sync_ack_invalid", "configuration_incomplete",
     "account_facts_unavailable", "runtime_target_mismatch", "funds_archive_unavailable",
     "provider_currency_unavailable", "provider_equity_unavailable",
-    "balance_currency_invalid", "positions_invalid", "snapshot_invalid",
+    "balance_currency_invalid", "positions_invalid",
 })
 _ACCOUNT_FACTS_LOG_STAGES = frozenset({"cache", "userinfo", "account_list", "account_read", "unclassified"})
 
