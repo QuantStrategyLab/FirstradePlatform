@@ -59,6 +59,7 @@ class AccountFactsPublishConfig:
     account_scope: str = field(repr=False)
     account_id: str | None = field(repr=False)
     position_currency: str | None = None
+    balance_currency: str | None = None
 
 
 def _required_env(env: Mapping[str, str], key: str) -> str:
@@ -194,6 +195,12 @@ def load_account_facts_publish_config(
     ):
         raise AccountFactsPublishError("position_currency_invalid")
 
+    balance_currency = env.get("FIRSTRADE_ACCOUNT_FACTS_BALANCE_CURRENCY") or None
+    if balance_currency is not None and (
+        not isinstance(balance_currency, str) or not _CURRENCY_RE.fullmatch(balance_currency)
+    ):
+        raise AccountFactsPublishError("balance_currency_invalid")
+
     return AccountFactsPublishConfig(
         sync_url=sync_url,
         sync_token=token,
@@ -203,6 +210,7 @@ def load_account_facts_publish_config(
         account_scope=account_scope,
         account_id=account_id,
         position_currency=position_currency,
+        balance_currency=balance_currency,
     )
 
 
@@ -273,7 +281,12 @@ def build_firstrade_account_snapshot(
     balances = observation.get("balances")
     if not isinstance(balances, Mapping):
         raise AccountFactsPublishError("snapshot_invalid")
-    currency = balances.get("currency")
+    native_currency = balances.get("currency")
+    currency = (
+        config.balance_currency
+        if native_currency is None and config.balance_currency is not None
+        else native_currency
+    )
     if not isinstance(currency, str) or not _CURRENCY_RE.fullmatch(currency):
         raise AccountFactsPublishError("provider_currency_unavailable")
     provider_equity = balances.get("provider_equity")
