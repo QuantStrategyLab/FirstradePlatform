@@ -90,6 +90,30 @@ def test_rejects_missing_native_currency_even_with_configured_position_currency(
         build_firstrade_account_snapshot(data, cfg, account_scope="us")
 
 
+@pytest.mark.parametrize("missing_key", [False, True])
+def test_explicit_balance_currency_resolves_missing_native_currency(missing_key):
+    data = observation()
+    data["balances"]["currency"] = None
+    if missing_key:
+        del data["balances"]["currency"]
+    cfg = load_account_facts_publish_config(config(FIRSTRADE_ACCOUNT_FACTS_BALANCE_CURRENCY="USD"))
+    payload = build_firstrade_account_snapshot(data, cfg, account_scope="us")
+    assert payload["broker_reported_balances"] == [{"currency": "USD", "net_assets": "1234.50"}]
+    assert payload["cash"][0]["currency"] == "USD"
+
+
+def test_native_currency_overrides_configured_balance_currency_and_invalid_rejected():
+    data = observation()
+    data["balances"]["currency"] = "CAD"
+    cfg = load_account_facts_publish_config(config(FIRSTRADE_ACCOUNT_FACTS_BALANCE_CURRENCY="USD"))
+    payload = build_firstrade_account_snapshot(data, cfg, account_scope="us")
+    assert payload["broker_reported_balances"] == [{"currency": "CAD", "net_assets": "1234.50"}]
+
+    for bad in ("usd", "US", "USDX", "USD "):
+        with pytest.raises(AccountFactsPublishError, match="^balance_currency_invalid$"):
+            load_account_facts_publish_config(config(FIRSTRADE_ACCOUNT_FACTS_BALANCE_CURRENCY=bad))
+
+
 @pytest.mark.parametrize("value", ["", "usd", "US", "USDX", "USD "])
 def test_rejects_invalid_provider_currency(value):
     data = observation()
