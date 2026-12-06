@@ -314,7 +314,7 @@ def execute(start, end, *, archive_page=False, archive_run="", archive_generatio
         def write_json(self, *_args):
             raise ValueError("history_cache_write_forbidden")
     credentials = FirstradeCredentials(username=username, password="", reuse_session=True,
-        session_cache_ttl_seconds=int(runtime.get("FIRSTRADE_SESSION_CACHE_TTL_SECONDS") or "21600"),
+        session_cache_ttl_seconds=int(runtime.get("FIRSTRADE_SESSION_CACHE_TTL_SECONDS") or "691200"),
         cookie_dir=str(Path(os.environ["RUNNER_TEMP"]) / "unused-history-cache"))
     client = FirstradeBrokerClient(credentials, session_cache_store=ReadOnlyCache())
     try:

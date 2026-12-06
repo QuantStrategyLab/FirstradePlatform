@@ -38,9 +38,16 @@ def flatten_values(payload: Any, prefix: str = "") -> dict[str, Any]:
     return values
 
 
-def first_numeric_by_keywords(payload: Any, keywords: tuple[str, ...]) -> float | None:
+def first_numeric_by_keywords(
+    payload: Any,
+    keywords: tuple[str, ...],
+    *,
+    exclude_keywords: tuple[str, ...] = (),
+) -> float | None:
     for key, value in flatten_values(payload).items():
         key_lower = key.lower()
+        if exclude_keywords and any(excluded in key_lower for excluded in exclude_keywords):
+            continue
         if all(keyword in key_lower for keyword in keywords):
             number = float_or_none(value)
             if number is not None:
