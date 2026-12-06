@@ -32,6 +32,8 @@ class ExecutionCycleResult:
 
 
 DEFAULT_SAFE_HAVEN_CASH_SUBSTITUTE_THRESHOLD_USD = 1000.0
+BUCKET_E_PLAN_A_BUY_IBIT_ONLY_REASON = "bucket_e_plan_a_buy_ibit_only"
+BUCKET_E_PLAN_A_BUY_CAP_PAUSED_REASON = "bucket_e_plan_a_buy_cap_paused"
 MIN_NOTIONAL_BUY_USD = 1.0
 NOTIONAL_BUY_CASH_UTILIZATION_RATIO = 0.98
 _ACCEPTED_ORDER_STATUSES = frozenset(
@@ -550,6 +552,9 @@ def execute_value_target_plan(
     notional_buy_execution: bool = False,
     fetch_order_status=None,
     before_live_submission: Callable[[], bool] | None = None,
+    allow_sell_orders: bool = True,
+    allowed_buy_symbols: tuple[str, ...] | None = None,
+    buy_notional_limit_by_symbol: dict[str, float] | None = None,
 ) -> ExecutionCycleResult:
     plan = substitute_small_safe_haven_targets_with_cash(
         plan,
@@ -599,6 +604,19 @@ def execute_value_target_plan(
         if max_order_notional_usd is not None and float(max_order_notional_usd) > 0.0
         else None
     )
+    allowed_buy_symbol_set = (
+        {str(symbol).strip().upper() for symbol in allowed_buy_symbols}
+        if allowed_buy_symbols is not None
+        else None
+    )
+    buy_notional_limits = {
+        str(symbol).strip().upper(): max(0.0, float(limit))
+        for symbol, limit in dict(buy_notional_limit_by_symbol or {}).items()
+        if str(symbol).strip()
+    }
+
+    def _buy_notional_limit(symbol: str) -> float | None:
+        return buy_notional_limits.get(str(symbol).strip().upper())
 
     submitted: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
@@ -632,12 +650,45 @@ def execute_value_target_plan(
             idempotency_blocked=True,
         )
 
+    def _pre_submit_block_result(symbol: str, exc: Exception) -> ExecutionCycleResult:
+        details = getattr(exc, "details", None)
+        entry: dict[str, Any] = {
+            "symbol": symbol,
+            "reason": str(getattr(exc, "reason", None) or "execution_blocked"),
+        }
+        if isinstance(details, dict):
+            entry.update(details)
+        skipped.insert(0, entry)
+        pending_statuses = {"accepted", "submitted", "partiallyfilled"}
+        order_statuses = {
+            "".join(ch for ch in str(order.get("status") or "").strip().lower() if ch.isalnum())
+            for order in submitted
+        }
+        return ExecutionCycleResult(
+            submitted_orders=tuple(submitted),
+            skipped_orders=tuple(skipped),
+            action_done=False,
+            broker_submission_done=any(_order_submission_accepted(order) for order in submitted),
+            pending_reconciliation=bool(order_statuses & pending_statuses),
+            execution_notes=tuple(execution_notes),
+        )
+
     def _may_submit_live_order() -> bool:
         if dry_run_only:
             return True
         if before_live_submission is None:
             raise ValueError("Live submission requires a durable submission claim callback.")
         return bool(before_live_submission())
+
+    def _guard_live_submission(symbol: str) -> ExecutionCycleResult | None:
+        try:
+            if not _may_submit_live_order():
+                return _submission_claim_unavailable(symbol)
+        except Exception as exc:
+            if hasattr(exc, "reason"):
+                return _pre_submit_block_result(symbol, exc)
+            raise
+        return None
 
     tradable_deltas: list[tuple[str, float, float]] = []
     for symbol in sorted(set(targets) | set(market_values)):
@@ -649,6 +700,31 @@ def execute_value_target_plan(
                 {
                     "symbol": symbol,
                     "reason": "below_trade_threshold",
+                    "delta_value": round(delta_value, 2),
+                }
+            )
+            continue
+        side = "sell" if delta_value < 0 else "buy"
+        if side == "sell" and not allow_sell_orders:
+            skipped.append(
+                {
+                    "symbol": symbol,
+                    "side": side,
+                    "reason": BUCKET_E_PLAN_A_BUY_IBIT_ONLY_REASON,
+                    "delta_value": round(delta_value, 2),
+                }
+            )
+            continue
+        if (
+            side == "buy"
+            and allowed_buy_symbol_set is not None
+            and str(symbol).strip().upper() not in allowed_buy_symbol_set
+        ):
+            skipped.append(
+                {
+                    "symbol": symbol,
+                    "side": side,
+                    "reason": BUCKET_E_PLAN_A_BUY_IBIT_ONLY_REASON,
                     "delta_value": round(delta_value, 2),
                 }
             )
@@ -686,8 +762,9 @@ def execute_value_target_plan(
                 )
                 continue
             sell_limit_price = price * float(limit_sell_discount)
-            if not _may_submit_live_order():
-                return _submission_claim_unavailable(symbol)
+            blocked = _guard_live_submission(symbol)
+            if blocked is not None:
+                return blocked
             order_result = _submit_order(
                 execution_port,
                 symbol=symbol,
@@ -712,13 +789,30 @@ def execute_value_target_plan(
         submitted_sell_orders=submitted_sell_orders,
         fetch_order_status=fetch_order_status,
     )
+    raw_investable_cash = execution.get("investable_cash")
+    if raw_investable_cash is None:
+        raw_investable_cash = portfolio.get("liquid_cash")
     investable_cash = max(
         0.0,
-        float(execution.get("investable_cash") or portfolio.get("liquid_cash") or 0.0)
+        float(raw_investable_cash if raw_investable_cash is not None else 0.0)
         + confirmed_sell_release_value,
     )
 
-    buy_deltas = [item for item in tradable_deltas if item[1] > 0]
+    raw_buy_deltas = [item for item in tradable_deltas if item[1] > 0]
+    buy_deltas: list[tuple[str, float, float]] = []
+    for symbol, delta_value, price in raw_buy_deltas:
+        symbol_buy_limit = _buy_notional_limit(symbol)
+        if symbol_buy_limit is not None and symbol_buy_limit <= 0.0:
+            skipped.append(
+                {
+                    "symbol": symbol,
+                    "side": "buy",
+                    "reason": BUCKET_E_PLAN_A_BUY_CAP_PAUSED_REASON,
+                    "remaining_cap_headroom_usd": 0.0,
+                }
+            )
+            continue
+        buy_deltas.append((symbol, delta_value, price))
     _buys_blocked_reason: str | None = None
     if cash_only_execution and buy_deltas and pending_sell_release_symbols:
         estimated_buy_cost = 0.0
@@ -727,6 +821,9 @@ def execute_value_target_plan(
             buy_budget = min(float(delta_value), investable_cash)
             if order_notional_cap is not None:
                 buy_budget = min(buy_budget, order_notional_cap)
+            symbol_buy_limit = _buy_notional_limit(symbol)
+            if symbol_buy_limit is not None:
+                buy_budget = min(buy_budget, symbol_buy_limit)
             if notional_buy_execution:
                 buy_budget = _apply_notional_cash_buffer(
                     buy_budget=buy_budget,
@@ -781,6 +878,9 @@ def execute_value_target_plan(
         buy_budget = min(float(delta_value), investable_cash)
         if order_notional_cap is not None:
             buy_budget = min(buy_budget, order_notional_cap)
+        symbol_buy_limit = _buy_notional_limit(symbol)
+        if symbol_buy_limit is not None:
+            buy_budget = min(buy_budget, symbol_buy_limit)
         if notional_buy_execution:
             buy_budget = _apply_notional_cash_buffer(
                 buy_budget=buy_budget,
@@ -796,8 +896,9 @@ def execute_value_target_plan(
                     }
                 )
                 continue
-            if not _may_submit_live_order():
-                return _submission_claim_unavailable(symbol)
+            blocked = _guard_live_submission(symbol)
+            if blocked is not None:
+                return blocked
             order_result = _submit_notional_buy_order(
                 execution_port,
                 symbol=symbol,
@@ -848,8 +949,9 @@ def execute_value_target_plan(
                     }
                 )
             continue
-        if not _may_submit_live_order():
-            return _submission_claim_unavailable(symbol)
+        blocked = _guard_live_submission(symbol)
+        if blocked is not None:
+            return blocked
         order_result = _submit_order(
             execution_port,
             symbol=symbol,

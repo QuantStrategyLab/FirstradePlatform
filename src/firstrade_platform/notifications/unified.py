@@ -530,7 +530,9 @@ def known_pending_orders(result):
 def cycle_kind(result):
     if result.get("auth_expired"):
         return "auth_failure"
-    if result.get("notification_attention_reason_codes"):
+    if result.get("notification_attention_reason_codes") or (
+        result.get("trim_alert_triggered") and result.get("dry_run_only") is not True
+    ):
         return "risk_escalation"
     if result.get("execution_blocked") or result.get("execution_blocking_skips"):
         return "blocked_run"
@@ -585,12 +587,24 @@ def notify_cycle(report, result, *, settings, send, send_failure=None, env=None,
             persist_candidate=persist,
             legacy=send, immediate=immediate)
         if kind == "routine_cycle" and routed.candidate_persisted:
-            for reason in ("cycle_real_error", "cycle_blocked_run", "cycle_auth_failure", "notification_candidate_write_failure"):
+            for reason in (
+                "cycle_real_error",
+                "cycle_blocked_run",
+                "cycle_auth_failure",
+                "cycle_risk_escalation",
+                "notification_candidate_write_failure",
+            ):
                 try:
                     _tracked(replace(event, incident_reason=reason), binding, now=current, store=store,
                              send=send, state="healthy_cycle", recovered=True)
                 except Exception:
                     print("notification_recovery_unconfirmed", flush=True)
+        if kind in {"order_submitted", "fill"} and routed.candidate_persisted and not result.get("trim_alert_triggered"):
+            try:
+                _tracked(replace(event, incident_reason="cycle_risk_escalation"), binding, now=current, store=store,
+                         send=send, state="healthy_cycle", recovered=True)
+            except Exception:
+                print("notification_recovery_unconfirmed", flush=True)
         if kind in {"order_submitted", "fill"} and digest:
             _tracked(replace(event, incident_reason="order_" + digest + "_order_status_unknown"),
                      binding, now=current, store=store, send=send, state="confirmed_order", recovered=True)

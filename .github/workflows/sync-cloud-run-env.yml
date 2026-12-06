@@ -536,6 +536,8 @@ jobs:
       CLOUD_SCHEDULER_MAIN_TIME: ${{ vars.CLOUD_SCHEDULER_MAIN_TIME }}
       CLOUD_SCHEDULER_PROBE_TIME: ${{ vars.CLOUD_SCHEDULER_PROBE_TIME }}
       CLOUD_SCHEDULER_PRECHECK_TIME: ${{ vars.CLOUD_SCHEDULER_PRECHECK_TIME }}
+      CLOUD_SCHEDULER_SESSION_RENEW_TIME: ${{ vars.CLOUD_SCHEDULER_SESSION_RENEW_TIME }}
+      CLOUD_SCHEDULER_ACCOUNT_FACTS_SYNC_TIME: ${{ vars.CLOUD_SCHEDULER_ACCOUNT_FACTS_SYNC_TIME }}
       TELEGRAM_TOKEN_SECRET_NAME: ${{ vars.TELEGRAM_TOKEN_SECRET_NAME }}
       FIRSTRADE_USERNAME_SECRET_NAME: ${{ vars.FIRSTRADE_USERNAME_SECRET_NAME }}
       FIRSTRADE_PASSWORD_SECRET_NAME: ${{ vars.FIRSTRADE_PASSWORD_SECRET_NAME }}
@@ -630,8 +632,10 @@ jobs:
       INCOME_LAYER_START_USD: ${{ vars.INCOME_LAYER_START_USD }}
       INCOME_LAYER_MAX_RATIO: ${{ vars.INCOME_LAYER_MAX_RATIO }}
       FIRSTRADE_CASH_ONLY_EXECUTION: ${{ vars.FIRSTRADE_CASH_ONLY_EXECUTION }}
+      QSL_FIRSTRADE_CASH_ONLY_EXECUTION: ${{ vars.QSL_FIRSTRADE_CASH_ONLY_EXECUTION }}
       CASH_ONLY_EXECUTION: ${{ vars.CASH_ONLY_EXECUTION }}
       DCA_MODE: ${{ vars.DCA_MODE }}
+      QSL_DCA_MODE: ${{ vars.QSL_DCA_MODE }}
       DCA_BASE_INVESTMENT_USD: ${{ vars.DCA_BASE_INVESTMENT_USD }}
       IBIT_ZSCORE_EXIT_ENABLED: ${{ vars.IBIT_ZSCORE_EXIT_ENABLED }}
       IBIT_ZSCORE_EXIT_MODE: ${{ vars.IBIT_ZSCORE_EXIT_MODE }}
@@ -639,6 +643,19 @@ jobs:
       IBIT_ZSCORE_EXIT_RISK_REDUCED_EXPOSURE: ${{ vars.IBIT_ZSCORE_EXIT_RISK_REDUCED_EXPOSURE }}
       IBIT_ZSCORE_EXIT_RISK_OFF_EXPOSURE: ${{ vars.IBIT_ZSCORE_EXIT_RISK_OFF_EXPOSURE }}
       IBIT_ZSCORE_EXIT_ALLOW_OUTSIDE_EXECUTION_WINDOW: ${{ vars.IBIT_ZSCORE_EXIT_ALLOW_OUTSIDE_EXECUTION_WINDOW }}
+      FIRSTRADE_BUCKET_E_BUY_CAP_RATIO: ${{ vars.FIRSTRADE_BUCKET_E_BUY_CAP_RATIO }}
+      FIRSTRADE_BUCKET_E_TRIM_ALERT_RATIO: ${{ vars.FIRSTRADE_BUCKET_E_TRIM_ALERT_RATIO }}
+      FIRSTRADE_BUCKET_E_TRIM_TARGET_RATIO: ${{ vars.FIRSTRADE_BUCKET_E_TRIM_TARGET_RATIO }}
+      FIRSTRADE_BUCKET_E_MAX_CUMULATIVE_COST_USD: ${{ vars.FIRSTRADE_BUCKET_E_MAX_CUMULATIVE_COST_USD }}
+      FIRSTRADE_BUCKET_E_SINGLE_TRIM_MAX_USD: ${{ vars.FIRSTRADE_BUCKET_E_SINGLE_TRIM_MAX_USD }}
+      FIRSTRADE_BUCKET_E_AUTO_TRIM_ENABLED: ${{ vars.FIRSTRADE_BUCKET_E_AUTO_TRIM_ENABLED }}
+      FIRSTRADE_UNIFIED_NAV_SNAPSHOT_URI: ${{ secrets.FIRSTRADE_UNIFIED_NAV_SNAPSHOT_URI }}
+      FIRSTRADE_UNIFIED_NAV_MAX_AGE_HOURS: ${{ vars.FIRSTRADE_UNIFIED_NAV_MAX_AGE_HOURS }}
+      FIRSTRADE_CENTRAL_HALT_URI: ${{ secrets.FIRSTRADE_CENTRAL_HALT_URI }}
+      FIRSTRADE_CENTRAL_HALT_MAX_AGE_SECONDS: ${{ vars.FIRSTRADE_CENTRAL_HALT_MAX_AGE_SECONDS }}
+      FIRSTRADE_BUCKET_E_PLAN_A_ENFORCED: ${{ vars.FIRSTRADE_BUCKET_E_PLAN_A_ENFORCED }}
+      FIRSTRADE_BUCKET_E_INVESTMENT_AMOUNT_MODE: ${{ vars.FIRSTRADE_BUCKET_E_INVESTMENT_AMOUNT_MODE }}
+      CLOUD_SCHEDULER_MAIN_DAYS_OF_MONTH: ${{ vars.CLOUD_SCHEDULER_MAIN_DAYS_OF_MONTH }}
       RUNTIME_TARGET_ENABLED: ${{ vars.RUNTIME_TARGET_ENABLED }}
       EXECUTION_REPORT_GCS_URI: ${{ secrets.EXECUTION_REPORT_GCS_URI }}
       GLOBAL_TELEGRAM_CHAT_ID: ${{ secrets.GLOBAL_TELEGRAM_CHAT_ID }}
@@ -1233,6 +1250,7 @@ jobs:
             echo "Unable to resolve Cloud Run service URL for ${CLOUD_RUN_SERVICE}; cannot sync monitor dispatcher targets." >&2
             exit 1
           fi
+          echo "::add-mask::${service_url}"
           monitor_targets_json="$(
             SERVICE_URL="${service_url}" python - <<'PY'
           import json
@@ -1328,6 +1346,10 @@ jobs:
           print(str(scheduler.get("probe_time") or os.environ.get("CLOUD_SCHEDULER_PROBE_TIME", "").strip() or "35 9,15"))
           print(str(scheduler.get("precheck_time") or os.environ.get("CLOUD_SCHEDULER_PRECHECK_TIME", "").strip() or "45 9"))
           print(str(target_env.get("RUNTIME_TARGET_ENABLED") or "true").strip().lower())
+          print(str(scheduler.get("days_of_month") or "").strip())
+          print(str(scheduler.get("session_renew_time") or os.environ.get("CLOUD_SCHEDULER_SESSION_RENEW_TIME", "").strip() or "30 16 * * 5"))
+          print(str(scheduler.get("account_facts_sync_time") or os.environ.get("CLOUD_SCHEDULER_ACCOUNT_FACTS_SYNC_TIME", "").strip() or "45 16 * * 5"))
+          print(str(target.get("strategy_profile") or target_env.get("STRATEGY_PROFILE") or "").strip())
           PY
           )
           market_timezone="${scheduler_config[0]}"
@@ -1335,6 +1357,10 @@ jobs:
           probe_time="${scheduler_config[2]}"
           precheck_time="${scheduler_config[3]}"
           runtime_target_enabled="${scheduler_config[4]}"
+          days_of_month="${scheduler_config[5]}"
+          session_renew_time="${scheduler_config[6]}"
+          account_facts_sync_time="${scheduler_config[7]}"
+          scheduler_strategy_profile="${scheduler_config[8]}"
 
           service_url="$(gcloud run services describe "${CLOUD_RUN_SERVICE}" \
             --project="${GCP_PROJECT_ID}" \
@@ -1344,6 +1370,7 @@ jobs:
             echo "Unable to resolve Cloud Run service URL for ${CLOUD_RUN_SERVICE}; cannot sync scheduler URI." >&2
             exit 1
           fi
+          echo "::add-mask::${service_url}"
 
           gcloud run services add-iam-policy-binding "${CLOUD_RUN_SERVICE}" \
             --project="${GCP_PROJECT_ID}" \
@@ -1380,17 +1407,28 @@ jobs:
           fi
 
           if [ -n "${current_schedule}" ]; then
-            desired_schedule="$(CURRENT_SCHEDULE="${current_schedule}" SCHEDULE_TIME="${main_time}" python - <<'PY'
+            desired_schedule="$(CURRENT_SCHEDULE="${current_schedule}" SCHEDULE_TIME="${main_time}" SCHEDULE_DAYS_OF_MONTH="${days_of_month}" python - <<'PY'
           import os
 
           current_fields = os.environ["CURRENT_SCHEDULE"].split()
           time_fields = os.environ["SCHEDULE_TIME"].split()
+          days_of_month = os.environ.get("SCHEDULE_DAYS_OF_MONTH", "").strip()
           if len(current_fields) != 5:
               raise SystemExit(f"Cloud Scheduler schedule must have 5 fields: {os.environ['CURRENT_SCHEDULE']!r}")
           if len(time_fields) == 5:
+              if days_of_month and (
+                  time_fields[2] != days_of_month or time_fields[3] != "*" or time_fields[4] != "*"
+              ):
+                  raise SystemExit(
+                      f"5-field Cloud Scheduler main schedule {os.environ['SCHEDULE_TIME']!r} "
+                      f"must keep DOM={days_of_month!r}, month='*', dow='*'"
+                  )
               print(" ".join(time_fields))
           elif len(time_fields) == 2:
-              print(" ".join([*time_fields, *current_fields[2:]]))
+              if days_of_month:
+                  print(" ".join([*time_fields, days_of_month, "*", "*"]))
+              else:
+                  print(" ".join([*time_fields, *current_fields[2:]]))
           else:
               raise SystemExit(
                   f"Cloud Scheduler override must have 2 time fields or 5 cron fields: {os.environ['SCHEDULE_TIME']!r}"
@@ -1398,14 +1436,22 @@ jobs:
           PY
             )"
           else
-            desired_schedule="$(SCHEDULE_TIME="${main_time}" python - <<'PY'
+            desired_schedule="$(SCHEDULE_TIME="${main_time}" SCHEDULE_DAYS_OF_MONTH="${days_of_month}" python - <<'PY'
           import os
 
           fields = os.environ["SCHEDULE_TIME"].split()
+          days_of_month = os.environ.get("SCHEDULE_DAYS_OF_MONTH", "").strip()
           if len(fields) == 5:
+              if days_of_month and (
+                  fields[2] != days_of_month or fields[3] != "*" or fields[4] != "*"
+              ):
+                  raise SystemExit(
+                      f"5-field Cloud Scheduler main schedule {os.environ['SCHEDULE_TIME']!r} "
+                      f"must keep DOM={days_of_month!r}, month='*', dow='*'"
+                  )
               print(" ".join(fields))
           elif len(fields) == 2:
-              print(" ".join([*fields, "*", "*", "*"]))
+              print(" ".join([*fields, days_of_month or "*", "*", "*"]))
           else:
               raise SystemExit(
                   f"Cloud Scheduler override must have 2 time fields or 5 cron fields: {os.environ['SCHEDULE_TIME']!r}"
@@ -1416,7 +1462,7 @@ jobs:
 
           scheduler_uri="${service_url}/run"
           if [ -n "${current_schedule}" ]; then
-            echo "Updating Cloud Scheduler job ${job_name} schedule to ${desired_schedule}, timezone to ${market_timezone}, and URI to ${scheduler_uri}."
+            echo "Updating Cloud Scheduler job ${job_name} (/run) schedule to ${desired_schedule}, timezone to ${market_timezone}."
             gcloud scheduler jobs update http "${job_name}" \
               --project="${GCP_PROJECT_ID}" \
               --location="${scheduler_location}" \
@@ -1432,7 +1478,7 @@ jobs:
               --max-doublings=2 \
               --quiet
           else
-            echo "Creating Cloud Scheduler job ${job_name} schedule ${desired_schedule}, timezone ${market_timezone}, and URI ${scheduler_uri}."
+            echo "Creating Cloud Scheduler job ${job_name} (/run) schedule ${desired_schedule}, timezone ${market_timezone}."
             gcloud scheduler jobs create http "${job_name}" \
               --project="${GCP_PROJECT_ID}" \
               --location="${scheduler_location}" \
@@ -1567,7 +1613,7 @@ jobs:
             if gcloud scheduler jobs describe "${monitor_job_name}" \
               --project="${GCP_PROJECT_ID}" \
               --location="${scheduler_location}" >/dev/null 2>&1; then
-              echo "Updating Cloud Scheduler job ${monitor_job_name} to ${monitor_uri}."
+              echo "Updating Cloud Scheduler job ${monitor_job_name} (/monitor-dispatch)."
               gcloud scheduler jobs update http "${monitor_job_name}" \
                 --project="${GCP_PROJECT_ID}" \
                 --location="${scheduler_location}" \
@@ -1582,7 +1628,7 @@ jobs:
                 --max-retry-duration=0s \
                 --quiet
             else
-              echo "Creating Cloud Scheduler job ${monitor_job_name} at ${monitor_uri}."
+              echo "Creating Cloud Scheduler job ${monitor_job_name} (/monitor-dispatch)."
               gcloud scheduler jobs create http "${monitor_job_name}" \
                 --project="${GCP_PROJECT_ID}" \
                 --location="${scheduler_location}" \
@@ -1636,6 +1682,87 @@ jobs:
                   --quiet
               fi
               managed_scheduler_jobs+=("${bridge_job}")
+            done
+          fi
+          if [ "${scheduler_strategy_profile}" = "ibit_smart_dca" ]; then
+            weekly_scheduler_jobs=(
+              "${CLOUD_RUN_SERVICE}-session-renew-scheduler|/session-renew|${session_renew_time}"
+              "${CLOUD_RUN_SERVICE}-account-facts-sync-scheduler|/account-facts-sync|${account_facts_sync_time}"
+            )
+            for weekly_job_spec in "${weekly_scheduler_jobs[@]}"; do
+              IFS='|' read -r weekly_job_name weekly_path weekly_schedule <<< "${weekly_job_spec}"
+              weekly_uri="${service_url}${weekly_path}"
+              clear_headers_args=()
+              if [ "${weekly_path}" = "/account-facts-sync" ]; then
+                clear_headers_args+=(--clear-headers)
+              fi
+              if gcloud scheduler jobs describe "${weekly_job_name}" \
+                --project="${GCP_PROJECT_ID}" \
+                --location="${scheduler_location}" >/dev/null 2>&1; then
+                echo "Updating weekly ${weekly_job_name} (${weekly_path}) to ${weekly_schedule} (${market_timezone})."
+                gcloud scheduler jobs update http "${weekly_job_name}" \
+                  --project="${GCP_PROJECT_ID}" \
+                  --location="${scheduler_location}" \
+                  --uri="${weekly_uri}" \
+                  --http-method=POST \
+                  --oidc-service-account-email="${GCP_SCHEDULER_SERVICE_ACCOUNT}" \
+                  --oidc-token-audience="${service_url}" \
+                  --schedule="${weekly_schedule}" \
+                  --time-zone="${market_timezone}" \
+                  --attempt-deadline=600s \
+                  "${clear_headers_args[@]}" \
+                  --quiet
+              else
+                echo "Creating weekly ${weekly_job_name} (${weekly_path}) at ${weekly_schedule} (${market_timezone})."
+                gcloud scheduler jobs create http "${weekly_job_name}" \
+                  --project="${GCP_PROJECT_ID}" \
+                  --location="${scheduler_location}" \
+                  --uri="${weekly_uri}" \
+                  --http-method=POST \
+                  --oidc-service-account-email="${GCP_SCHEDULER_SERVICE_ACCOUNT}" \
+                  --oidc-token-audience="${service_url}" \
+                  --schedule="${weekly_schedule}" \
+                  --time-zone="${market_timezone}" \
+                  --attempt-deadline=600s \
+                  --quiet
+              fi
+              actual_weekly_schedule="$(gcloud scheduler jobs describe "${weekly_job_name}" \
+                --project="${GCP_PROJECT_ID}" \
+                --location="${scheduler_location}" \
+                --format='value(schedule)')"
+              if [ "${actual_weekly_schedule}" != "${weekly_schedule}" ]; then
+                echo "Weekly scheduler ${weekly_job_name} readback ${actual_weekly_schedule} != ${weekly_schedule}." >&2
+                exit 1
+              fi
+              managed_scheduler_jobs+=("${weekly_job_name}")
+            done
+          else
+            for non_plan_a_weekly in \
+              "${CLOUD_RUN_SERVICE}-session-renew-scheduler" \
+              "${CLOUD_RUN_SERVICE}-account-facts-sync-scheduler"; do
+              set +e
+              weekly_desc_out="$(gcloud scheduler jobs describe "${non_plan_a_weekly}" \
+                --project="${GCP_PROJECT_ID}" \
+                --location="${scheduler_location}" \
+                --format='value(state)' 2>&1)"
+              weekly_desc_rc=$?
+              set -e
+              if [ "${weekly_desc_rc}" -eq 0 ]; then
+                weekly_state="${weekly_desc_out}"
+                if [ "${weekly_state}" != "PAUSED" ]; then
+                  echo "Pausing existing weekly scheduler ${non_plan_a_weekly} because profile=${scheduler_strategy_profile} is not ibit_smart_dca."
+                  gcloud scheduler jobs pause "${non_plan_a_weekly}" \
+                    --project="${GCP_PROJECT_ID}" \
+                    --location="${scheduler_location}" \
+                    --quiet
+                fi
+              elif ! printf '%s\n' "${weekly_desc_out}" | grep -qiE 'PERMISSION_DENIED|UNAUTHENTICATED|FAILED_PRECONDITION|access denied|permission denied|forbidden|insufficient|credential' \
+                && printf '%s\n' "${weekly_desc_out}" | grep -qE "^ERROR: \(gcloud\.scheduler\.jobs\.describe\) NOT_FOUND($|[^A-Za-z_])|jobs/${non_plan_a_weekly}[^[:alnum:]_-]* (was )?not found|^NOT_FOUND$"; then
+                echo "Weekly scheduler ${non_plan_a_weekly} not found; skipping pause."
+              else
+                echo "Failed to inspect weekly scheduler ${non_plan_a_weekly}: ${weekly_desc_out}" >&2
+                exit 1
+              fi
             done
           fi
           for managed_job_name in "${managed_scheduler_jobs[@]}"; do

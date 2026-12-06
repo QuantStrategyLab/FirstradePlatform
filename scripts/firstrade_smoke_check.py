@@ -12,11 +12,13 @@ Default behavior:
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 import sys
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 for candidate in (ROOT / "src", ROOT):
@@ -32,6 +34,44 @@ from firstrade_platform.application.firstrade_client import (  # noqa: E402
     is_live_trading_enabled,
     mask_account_id,
 )
+from firstrade_platform.central_halt_guard import load_central_halt_decision  # noqa: E402
+from firstrade_platform.market_hours import is_market_open_now  # noqa: E402
+from firstrade_platform.runtime_config_support import load_bucket_e_runtime_settings  # noqa: E402
+from quant_platform_kit.common.us_equity_sessions import Session, session_gate  # noqa: E402
+
+
+def _enforce_live_smoke_safety_gates(now: datetime | None = None) -> None:
+    check_now = now or datetime.now(timezone.utc)
+    try:
+        _session, session_allowed = session_gate(
+            check_now.astimezone(ZoneInfo("America/New_York")),
+            enabled_sessions=frozenset({Session.REGULAR}),
+        )
+    except Exception as exc:
+        raise FirstradeSafetyError(f"NYSE session check failed before --live-order: {exc}") from exc
+    market_open = is_market_open_now(
+        calendar_name="NYSE",
+        timezone_name="America/New_York",
+        now=check_now,
+    )
+    market_error = None
+    if isinstance(market_open, tuple):
+        market_open, market_error = market_open
+    if not session_allowed or not market_open:
+        suffix = f" ({market_error})" if market_error is not None else ""
+        raise FirstradeSafetyError(
+            f"Live smoke order blocked outside NYSE regular session{suffix}."
+        )
+    bucket_e = load_bucket_e_runtime_settings()
+    decision = load_central_halt_decision(
+        uri=bucket_e.central_halt_uri,
+        max_age_seconds=bucket_e.central_halt_max_age_seconds,
+        now=check_now,
+    )
+    if decision.halted:
+        raise FirstradeSafetyError(
+            f"Live smoke order blocked by central halt ({decision.reason})."
+        )
 
 
 def _json_default(value: Any) -> str:
@@ -110,6 +150,8 @@ def main(argv: list[str] | None = None) -> int:
             max_notional_usd=args.max_notional_usd,
         )
         dry_run = not args.live_order
+        if not dry_run:
+            _enforce_live_smoke_safety_gates()
         result["order_mode"] = "preview" if dry_run else "live"
         result["order_response"] = client.place_stock_order(
             request,
