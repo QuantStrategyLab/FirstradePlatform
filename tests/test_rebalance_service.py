@@ -1978,3 +1978,12 @@ def test_run_strategy_cycle_blocks_live_ibit_on_central_halt_and_stale_nav(monke
         assert result["submitted_orders"] == []
         assert result["execution_blocked"] is True
         assert result["central_halt"]["halted"] is expect_halted
+        if expect_halted:
+            assert result["central_halt"]["reason"] == "risk_halt"
+        else:
+            assert result["bucket_e_buy_paused"] is True
+            assert result["bucket_e_cap"]["pause_reason"] == "bucket_e_unified_nav_stale"
+            assert any(
+                item.get("reason") == "bucket_e_unified_nav_stale"
+                for item in result["execution_blocking_skips"]
+            )
