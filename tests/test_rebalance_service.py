@@ -1914,7 +1914,7 @@ def test_run_strategy_cycle_blocks_live_ibit_on_central_halt_and_stale_nav(monke
         json.dumps(
             {
                 "schema_version": "qsl.unified_nav.v1",
-                "as_of": "2026-07-24T19:45:00Z",
+                "as_of": "2026-07-18T19:45:00Z",
                 "unified_investable_nav_usd": 1000.0,
                 "bucket_e_value_usd": 0.0,
             }

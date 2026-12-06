@@ -14,7 +14,6 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 DEFAULT_BUCKET_E_BUY_CAP_RATIO = 0.10
 DEFAULT_BUCKET_E_TRIM_ALERT_RATIO = 0.15
@@ -22,7 +21,6 @@ DEFAULT_BUCKET_E_TRIM_TARGET_RATIO = 0.10
 DEFAULT_UNIFIED_NAV_MAX_AGE_HOURS = 192.0
 UNIFIED_NAV_SCHEMA = "qsl.unified_nav.v1"
 UNIFIED_NAV_CLOCK_SKEW = timedelta(minutes=5)
-_MARKET_TIMEZONE = ZoneInfo("America/New_York")
 
 URI_MISSING_REASON = "bucket_e_unified_nav_uri_missing"
 UNREADABLE_REASON = "bucket_e_unified_nav_unreadable"
@@ -316,10 +314,7 @@ def evaluate_bucket_e_cap(
             reason=FUTURE_REASON,
             snapshot_as_of=as_of,
         )
-    if (
-        checked_at - as_of > timedelta(hours=float(max_age_hours))
-        or as_of.astimezone(_MARKET_TIMEZONE).date() != checked_at.astimezone(_MARKET_TIMEZONE).date()
-    ):
+    if checked_at - as_of > timedelta(hours=float(max_age_hours)):
         return _paused(
             active=True,
             snapshot_uri=normalized_uri,

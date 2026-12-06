@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -779,7 +780,7 @@ def test_rebalance_service_rechecks_halt_and_market_hours_before_claim(monkeypat
         credentials=FirstradeCredentials(username="", password=""),
         client_factory=lambda *_a, **_k: client,
         state_store=store,
-        env_reader=lambda _name, default=None: default,
+        env_reader=os.environ.get,
         send_cycle_notification=False,
         dispatch_plugin_alerts=False,
         bucket_e_settings=bucket_e,
@@ -1023,7 +1024,7 @@ def test_nav_whitespace_early_close_session_skip_report_and_qsl_sync(
         credentials=FirstradeCredentials(username="", password=""),
         client_factory=lambda *_a, **_k: client,
         state_store=store,
-        env_reader=lambda _name, default=None: default,
+        env_reader=os.environ.get,
         send_cycle_notification=False,
         dispatch_plugin_alerts=False,
         bucket_e_settings=BucketERuntimeSettings(
@@ -1244,7 +1245,7 @@ def test_plan_a_hardening_guards(tmp_path, monkeypatch):
         credentials=FirstradeCredentials(username="user", password="pass"),
         client_factory=lambda *_a, **_k: non_plan_a_client,
         state_store=_FakeStore(),
-        env_reader=lambda _n, d=None: d,
+        env_reader=os.environ.get,
         send_cycle_notification=False,
         dispatch_plugin_alerts=False,
     )
@@ -1557,14 +1558,28 @@ def test_plan_a_notional_buy_freshness_cache_and_schedule_guards(monkeypatch, tm
     assert mid_res.action_done is False
     assert mid_res.skipped_orders[0]["reason"] == "market_closed"
 
-    # 2. Previous trading day unified NAV snapshot (Aug 21 checked on Aug 25, <192h) fails closed with STALE_REASON.
-    aug21 = datetime(2026, 8, 21, 20, 30, tzinfo=timezone.utc)
+    # 2. Cross-date weekly unified NAV snapshot (Friday -> Monday/Tuesday within 192h) stays fresh; >192h is STALE_REASON.
+    fri_aug21 = datetime(2026, 8, 21, 20, 30, tzinfo=timezone.utc)
+    mon_aug24 = datetime(2026, 8, 24, 19, 45, tzinfo=timezone.utc)
     aug25 = datetime(2026, 8, 25, 19, 45, tzinfo=timezone.utc)
-    prev_day_nav = _write_nav_snapshot(tmp_path, as_of=aug21, nav=10000.0, bucket_e=0.0)
-    prev_decision = evaluate_bucket_e_cap(snapshot_uri=str(prev_day_nav), max_age_hours=192.0, required=True, now=aug25)
-    assert prev_decision.buy_paused is True
-    assert prev_decision.pause_reason == STALE_REASON
-    assert prev_decision.remaining_cap_headroom_usd == 0.0
+    weekly_nav = _write_nav_snapshot(tmp_path, as_of=fri_aug21, nav=10000.0, bucket_e=0.0)
+    mon_decision = evaluate_bucket_e_cap(snapshot_uri=str(weekly_nav), max_age_hours=192.0, required=True, now=mon_aug24)
+    assert mon_decision.buy_paused is False
+    assert mon_decision.pause_reason is None
+    assert mon_decision.remaining_cap_headroom_usd == pytest.approx(1000.0)
+    tue_decision = evaluate_bucket_e_cap(snapshot_uri=str(weekly_nav), max_age_hours=192.0, required=True, now=aug25)
+    assert tue_decision.buy_paused is False
+    assert tue_decision.pause_reason is None
+    assert tue_decision.remaining_cap_headroom_usd == pytest.approx(1000.0)
+    expired_decision = evaluate_bucket_e_cap(
+        snapshot_uri=str(weekly_nav),
+        max_age_hours=192.0,
+        required=True,
+        now=fri_aug21 + timedelta(hours=193),
+    )
+    assert expired_decision.buy_paused is True
+    assert expired_decision.pause_reason == STALE_REASON
+    assert expired_decision.remaining_cap_headroom_usd == 0.0
 
     # 3. Non-Plan-A weekly scheduler pause fails loudly on PERMISSION_DENIED even if body says "Resource not found or access denied".
     workflow_text = (Path(__file__).resolve().parents[1] / ".github" / "workflows" / "sync-cloud-run-env.yml").read_text()
