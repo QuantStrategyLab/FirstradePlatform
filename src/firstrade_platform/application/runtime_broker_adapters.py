@@ -312,7 +312,11 @@ class FirstradeBrokerAdapters:
                     account_id=mask_account_id(self.account),
                 )
             )
-        cash_balance = _first_numeric_by_keyword_groups(balances, _CASH_BALANCE_KEYWORD_GROUPS)
+        cash_balance = _first_numeric_by_keyword_groups(
+            balances,
+            _CASH_BALANCE_KEYWORD_GROUPS,
+            exclude_keywords=("unsettled",),
+        )
         reported_buying_power = _first_numeric_by_keyword_groups(balances, _BUYING_POWER_KEYWORD_GROUPS)
         settled_cash = _first_numeric_by_keyword_groups(
             balances,
@@ -393,7 +397,11 @@ class FirstradeBrokerAdapters:
                     account_id=mask_account_id(self.account),
                 )
             )
-        cash_balance = _first_numeric_by_keyword_groups(balances, _CASH_BALANCE_KEYWORD_GROUPS)
+        cash_balance = _first_numeric_by_keyword_groups(
+            balances,
+            _CASH_BALANCE_KEYWORD_GROUPS,
+            exclude_keywords=("unsettled",),
+        )
         if cash_balance is None:
             raise ValueError("Firstrade reconciliation requires a current cash balance.")
         total_equity = float(cash_balance) + sum(float(position.market_value) for position in positions)

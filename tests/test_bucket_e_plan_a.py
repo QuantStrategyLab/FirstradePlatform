@@ -634,8 +634,7 @@ def test_strategy_runtime_skips_income_layer_and_guards_manifest_compatibility(m
         StrategyManifest,
         StrategyRuntimeAdapter,
     )
-    from firstrade_platform.runtime_config_support import BucketERuntimeSettings, PlatformRuntimeSettings
-    from scripts.build_cloud_run_env_sync_plan import _build_scheduler_plan
+    from firstrade_platform.runtime_config_support import BucketERuntimeSettings
     import firstrade_platform.strategy_runtime as strategy_runtime_module
 
     settings = _runtime_settings(
@@ -1191,7 +1190,7 @@ def test_plan_a_hardening_guards(tmp_path, monkeypatch):
         FirstradeSafetyError,
     )
     from firstrade_platform.runtime_config_support import BucketERuntimeSettings
-    from scripts.build_cloud_run_env_sync_plan import _build_scheduler_plan, build_sync_plan
+    from scripts.build_cloud_run_env_sync_plan import build_sync_plan
     from scripts import firstrade_smoke_check
 
     # 1. Dry-run POST /run enforces real NYSE calendar even with 24/7 or FIRSTRADE_FORCE_RUN=true.
@@ -2211,4 +2210,47 @@ def test_settled_cash_keyword_matching_excludes_unsettled_balances() -> None:
             exclude_keywords=("unsettled",),
         )
         == 100.0
+    )
+
+
+def test_portfolio_snapshot_with_only_unsettled_cash_does_not_bypass_cash_only() -> None:
+    from firstrade_platform.application.runtime_broker_adapters import build_runtime_broker_adapters
+
+    class _UnsettledOnlyClient:
+        def get_balances(self, _account: str):
+            return {"unsettled_cash": "900.00"}
+
+        def get_positions(self, _account: str):
+            return {"items": []}
+
+    adapters = build_runtime_broker_adapters(
+        client=_UnsettledOnlyClient(),
+        account="12345678",
+        strategy_symbols=("IBIT",),
+        cash_only_execution=True,
+    )
+    snapshot = adapters.build_portfolio_snapshot()
+    assert snapshot.cash_balance is None
+    assert snapshot.buying_power == 0.0
+
+
+def test_console_origin_policy_strips_port_and_ipv6_brackets() -> None:
+    from firstrade_platform.console_origin_policy import is_blocked_console_host
+
+    assert is_blocked_console_host("evil.workers.dev:443") is True
+    assert is_blocked_console_host("evil.workers.dev.:443") is True
+    assert is_blocked_console_host("app.quantstrategylab.workers.dev:443") is False
+    assert (
+        is_blocked_console_host(
+            "retired.example.com:8443",
+            {"QSL_RETIRED_CONSOLE_HOSTS": "retired.example.com"},
+        )
+        is True
+    )
+    assert (
+        is_blocked_console_host(
+            "[2001:db8::1]:443",
+            {"QSL_RETIRED_CONSOLE_HOSTS": "2001:db8::1"},
+        )
+        is True
     )

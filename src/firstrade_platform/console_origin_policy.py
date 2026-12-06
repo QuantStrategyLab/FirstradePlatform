@@ -8,12 +8,27 @@ _WORKERS_DEV_SUFFIX = "workers.dev"
 _APPROVED_WORKERS_ORG_SUFFIX = "quantstrategylab.workers.dev"
 
 
+def _normalize_console_host(raw: str) -> str:
+    value = raw.strip().lower()
+    if not value:
+        return ""
+    if value.startswith("["):
+        end_bracket = value.find("]")
+        if end_bracket != -1:
+            value = value[1:end_bracket]
+    elif value.count(":") == 1:
+        host_part, _, port_part = value.rpartition(":")
+        if host_part and port_part.isdigit():
+            value = host_part
+    return value.strip().rstrip(".")
+
+
 def is_blocked_console_host(
     host: str,
     environ: Mapping[str, str] | None = None,
 ) -> bool:
     """Return True for unapproved ``*.workers.dev`` hosts or explicitly retired hosts."""
-    normalized = host.strip().lower().rstrip(".")
+    normalized = _normalize_console_host(host)
     if not normalized:
         return True
     if normalized == _WORKERS_DEV_SUFFIX or (
@@ -24,7 +39,7 @@ def is_blocked_console_host(
         return True
     if environ is not None:
         for raw_blocked in str(environ.get("QSL_RETIRED_CONSOLE_HOSTS") or "").split(","):
-            blocked = raw_blocked.strip().lower().rstrip(".")
+            blocked = _normalize_console_host(raw_blocked)
             if blocked and (normalized == blocked or normalized.endswith(f".{blocked}")):
                 return True
     return False
