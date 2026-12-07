@@ -28,6 +28,9 @@
   "owner_approval_paths": [
     ".github/workflows/",
     ".github/governance/",
-    "src/"
+    "src/",
+    "scripts/",
+    "cloudbuild.yaml",
+    "Dockerfile"
   ]
 }
