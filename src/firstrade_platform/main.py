@@ -1179,9 +1179,9 @@ def account_facts_sync():
         history_reader = getattr(client, "get_account_history_read_only", None)
         if callable(history_reader) and isinstance(expected_account, str) and expected_account:
             try:
-                now_d = datetime.now(timezone.utc).date()
-                start_d = now_d - timedelta(days=30)
-                raw_history = history_reader(expected_account, start_d.isoformat(), now_d.isoformat())
+                end_d = datetime.now(timezone.utc).date() - timedelta(days=1)
+                start_d = end_d - timedelta(days=30)
+                raw_history = history_reader(expected_account, start_d.isoformat(), end_d.isoformat())
                 external_flow_payload = build_firstrade_external_flow_payload(
                     raw_history,
                     target_id=config.target_id,
@@ -1190,7 +1190,7 @@ def account_facts_sync():
                     account_selector="default",
                     account_id=expected_account,
                     period_start=start_d.isoformat(),
-                    period_end=now_d.isoformat(),
+                    period_end=end_d.isoformat(),
                 )
             except Exception as flow_exc:
                 app.logger.warning("account_facts_sync external_flow_read_skipped err=%s", type(flow_exc).__name__)

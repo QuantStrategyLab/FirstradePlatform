@@ -172,6 +172,12 @@ def test_account_facts_sync_endpoint_invokes_external_flow_publish(monkeypatch) 
             return ["synthetic-ft-001"]
 
         def get_account_history_read_only(self, _acct: str, start: str, end: str):
+            from datetime import date, datetime, timezone
+
+            today = datetime.now(timezone.utc).date()
+            first, last = date.fromisoformat(start), date.fromisoformat(end)
+            assert 0 <= (last - first).days <= 30
+            assert last < today
             return {
                 "error": "",
                 "items": [
