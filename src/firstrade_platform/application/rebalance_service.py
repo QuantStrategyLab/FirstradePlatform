@@ -12,6 +12,7 @@ import inspect
 import json
 import os
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -37,6 +38,12 @@ from firstrade_platform.application.execution_service import (
     substitute_small_safe_haven_targets_with_cash,
 )
 from firstrade_platform.central_halt_guard import load_central_halt_decision
+from firstrade_platform.application.runtime_control_client import (
+    CONTROL_ACCOUNT_ENV,
+    CONTROL_ENDPOINT_ENV,
+    CONTROL_TOKEN_ENV,
+    apply_runtime_control_gate,
+)
 from firstrade_platform.application.firstrade_client import (
     FirstradeBrokerClient,
     FirstradeCachedSessionError,
@@ -606,6 +613,18 @@ def run_strategy_cycle(
 ) -> dict[str, Any]:
     now = _utcnow()
     settings = runtime_settings or load_platform_runtime_settings(project_id_resolver=get_project_id)
+    control_env = {
+        key: str(env_reader(key, "") or "")
+        for key in (CONTROL_ENDPOINT_ENV, CONTROL_TOKEN_ENV, CONTROL_ACCOUNT_ENV)
+    }
+    gated_dry_run, _control_decision = apply_runtime_control_gate(
+        bool(settings.dry_run_only),
+        platform="firstrade",
+        account="live",
+        env=control_env,
+    )
+    if gated_dry_run and not settings.dry_run_only:
+        settings = replace(settings, dry_run_only=True)
     bucket_e = bucket_e_settings or load_bucket_e_runtime_settings()
     translator = build_translator(settings.notify_lang)
     plan_a_enforced = bool(
