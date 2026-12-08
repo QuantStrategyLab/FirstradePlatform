@@ -142,6 +142,23 @@ def test_fail_closed_on_each_conjunction_clause_and_http_schema_errors() -> None
     bad_schema = _FakeOpener(_FakeResp({"ok": True, "schema_version": "wrong.v1", "control": {}}))
     assert fetch_runtime_control_config(platform="firstrade", account="live", env=env, opener=bad_schema).reason == "invalid_control_payload"
 
+    # Malformed required field types must fail closed as invalid_control_payload (never coerced with str()).
+    malformed_controls = [
+        {"found": True, "observation_role": "active", "execution_mode": "live", "strategy_profile": 123, "trading_enabled": True},
+        {"found": True, "observation_role": 123, "execution_mode": "live", "strategy_profile": "ibit_smart_dca", "trading_enabled": True},
+        {"found": True, "observation_role": "active", "execution_mode": True, "strategy_profile": "ibit_smart_dca", "trading_enabled": True},
+        {"found": "true", "observation_role": "active", "execution_mode": "live", "strategy_profile": "ibit_smart_dca", "trading_enabled": True},
+        {"found": True, "observation_role": "active", "execution_mode": "live", "strategy_profile": "ibit_smart_dca", "trading_enabled": 1},
+        {"found": True, "observation_role": "active", "execution_mode": "live", "strategy_profile": "ibit_smart_dca", "trading_enabled": True, "revision": True},
+        {"found": True, "observation_role": "active", "execution_mode": "live", "strategy_profile": [], "trading_enabled": True},
+    ]
+    for ctrl in malformed_controls:
+        opener = _FakeOpener(_FakeResp({"ok": True, "schema_version": EXPECTED_SCHEMA, "control": ctrl}))
+        dec = fetch_runtime_control_config(platform="firstrade", account="live", env=env, opener=opener)
+        assert dec.ok is False, f"expected ok=False for malformed {ctrl}"
+        assert dec.trading_enabled is False, f"expected fail-closed for malformed {ctrl}"
+        assert dec.reason == "invalid_control_payload", f"expected invalid_control_payload for {ctrl}"
+
 
 def test_active_live_permits_execution() -> None:
     active_opener = _FakeOpener(_FakeResp({
@@ -229,3 +246,72 @@ def test_run_strategy_cycle_clamps_dry_run_when_control_plane_pauses(monkeypatch
     assert result["runtime_control"]["configured"] is True
     assert result["runtime_control"]["trading_enabled"] is False
     assert result["runtime_control"]["reason"] == "missing_control_token"
+
+
+def test_run_strategy_cycle_permits_live_and_attaches_diagnostics(monkeypatch) -> None:
+    observed_dry_run: list[bool] = []
+    active_decision = fetch_runtime_control_config(
+        platform="firstrade",
+        account="live",
+        env={CONTROL_ENDPOINT_ENV: ENDPOINT, CONTROL_TOKEN_ENV: TOKEN},
+        opener=_FakeOpener(_FakeResp({
+            "ok": True,
+            "schema_version": EXPECTED_SCHEMA,
+            "control": {
+                "found": True,
+                "observation_role": "active",
+                "execution_mode": "live",
+                "strategy_profile": "ibit_smart_dca",
+                "trading_enabled": True,
+                "risk_tier": "GROWTH_COMPOUNDING",
+                "revision": 3,
+            },
+        })),
+    )
+
+    monkeypatch.setattr(
+        rebalance_service,
+        "apply_runtime_control_gate",
+        lambda _dry_run_only, **_kw: (False, active_decision),
+    )
+    monkeypatch.setattr(
+        rebalance_service,
+        "dca_execution_unsupported_reason",
+        lambda _profile: "stop_early_for_test",
+    )
+    monkeypatch.setattr(
+        rebalance_service,
+        "_unsupported_strategy_execution_result",
+        lambda *, settings, **_kw: (observed_dry_run.append(settings.dry_run_only) or {"ok": True, "dry_run_only": settings.dry_run_only}),
+    )
+    monkeypatch.setattr(rebalance_service, "load_strategy_plugin_signals", lambda *_a, **_kw: ({}, None))
+    monkeypatch.setattr(rebalance_service, "evaluate_bucket_e_cap", lambda **_kw: None)
+    monkeypatch.setattr(rebalance_service, "load_central_halt_decision", lambda **_kw: None)
+    monkeypatch.setattr(rebalance_service, "build_translator", lambda _lang: None)
+
+    settings = rebalance_service.PlatformRuntimeSettings(
+        project_id="example-project",
+        account_prefix="FIRSTRADE",
+        account_region="US",
+        strategy_profile="ibit_smart_dca",
+        strategy_display_name="IBIT Smart DCA",
+        strategy_domain="us_equity",
+        notify_lang="en",
+        tg_token=None,
+        tg_chat_id=None,
+        dry_run_only=False,
+        live_trading_enabled=True,
+        run_strategy_on_http=True,
+        live_order_ack=True,
+        max_order_notional_usd=100.0,
+    )
+    result = rebalance_service.run_strategy_cycle(
+        runtime_settings=settings,
+        env_reader=lambda _k, default="": default,
+    )
+    assert observed_dry_run == [False]
+    assert result["dry_run_only"] is False
+    assert result["runtime_control"]["configured"] is True
+    assert result["runtime_control"]["trading_enabled"] is True
+    assert result["runtime_control"]["reason"] == "control_plane_active"
+    assert result["runtime_control"]["revision"] == 3

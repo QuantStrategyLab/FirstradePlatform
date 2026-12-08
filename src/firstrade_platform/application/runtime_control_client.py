@@ -167,15 +167,36 @@ def fetch_runtime_control_config(
         return _fail_closed("invalid_control_payload")
 
     ctrl = payload["control"]
-    found = ctrl.get("found") is True
-    role = str(ctrl.get("observation_role") or "paused").strip().lower()
-    mode = str(ctrl.get("execution_mode") or "paused").strip().lower()
-    profile = str(ctrl.get("strategy_profile") or "").strip() or None
-    risk_tier = str(ctrl.get("risk_tier") or "").strip().upper() or None
-    revision = ctrl.get("revision") if type(ctrl.get("revision")) is int else None
+    raw_found = ctrl.get("found")
+    raw_role = ctrl.get("observation_role")
+    raw_mode = ctrl.get("execution_mode")
+    raw_profile = ctrl.get("strategy_profile")
+    raw_trading_enabled = ctrl.get("trading_enabled")
+    raw_risk_tier = ctrl.get("risk_tier")
+    raw_revision = ctrl.get("revision")
+
+    if (
+        type(raw_found) is not bool
+        or type(raw_trading_enabled) is not bool
+        or not isinstance(raw_role, str)
+        or not raw_role.strip()
+        or not isinstance(raw_mode, str)
+        or not raw_mode.strip()
+        or (raw_profile is not None and not isinstance(raw_profile, str))
+        or (raw_risk_tier is not None and not isinstance(raw_risk_tier, str))
+        or (raw_revision is not None and type(raw_revision) is not int)
+    ):
+        return _fail_closed("invalid_control_payload")
+
+    found = raw_found
+    role = raw_role.strip().lower()
+    mode = raw_mode.strip().lower()
+    profile = raw_profile.strip() or None if isinstance(raw_profile, str) else None
+    risk_tier = raw_risk_tier.strip().upper() or None if isinstance(raw_risk_tier, str) else None
+    revision = raw_revision
     trading_enabled = bool(
         found
-        and ctrl.get("trading_enabled") is True
+        and raw_trading_enabled
         and role == "active"
         and profile is not None
         and profile.lower() != "snapshot_only"
