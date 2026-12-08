@@ -11,7 +11,7 @@ import re
 import sys
 import traceback
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -41,6 +41,10 @@ from firstrade_platform.application.account_facts_publisher import (
     build_firstrade_account_snapshot,
     load_account_facts_publish_config,
     publish_firstrade_account_snapshot,
+)
+from firstrade_platform.application.external_flow_sync import (
+    build_firstrade_external_flow_payload,
+    publish_firstrade_external_flows,
 )
 from firstrade_platform.application.paper_execution_admission import (
     evaluate_paper_dry_run_admission,
@@ -1132,6 +1136,7 @@ def account_facts_sync():
         return jsonify({"ok": False, "error": "runtime_target_unavailable"}), 503
 
     client = None
+    external_flow_payload = None
     try:
         client = READ_ONLY_ACCOUNT_FACTS_CLIENT_BUILDER()
         expected_account = config.account_id
@@ -1171,6 +1176,24 @@ def account_facts_sync():
             config,
             account_scope=str(runtime_target.account_scope),
         )
+        history_reader = getattr(client, "get_account_history_read_only", None)
+        if callable(history_reader) and isinstance(expected_account, str) and expected_account:
+            try:
+                now_d = datetime.now(timezone.utc).date()
+                start_d = now_d - timedelta(days=30)
+                raw_history = history_reader(expected_account, start_d.isoformat(), now_d.isoformat())
+                external_flow_payload = build_firstrade_external_flow_payload(
+                    raw_history,
+                    target_id=config.target_id,
+                    source_binding_id=config.source_binding_id,
+                    account_scope=str(runtime_target.account_scope),
+                    account_selector="default",
+                    account_id=expected_account,
+                    period_start=start_d.isoformat(),
+                    period_end=now_d.isoformat(),
+                )
+            except Exception as flow_exc:
+                app.logger.warning("account_facts_sync external_flow_read_skipped err=%s", type(flow_exc).__name__)
     except AccountFactsUnavailable as exc:
         if exc.__cause__ is not None:
             cached_cause = exc.__cause__ if isinstance(exc.__cause__, FirstradeCachedSessionError) else None
@@ -1224,6 +1247,16 @@ def account_facts_sync():
         status = 502 if exc.reason_code.startswith("sync_") else 503
         return jsonify({"ok": False, "error": exc.reason_code}), status
     app.logger.info("account_facts_sync published ok")
+    if external_flow_payload is not None:
+        try:
+            flow_res = publish_firstrade_external_flows(
+                external_flow_payload,
+                sync_url=config.sync_url,
+                sync_token=config.sync_token,
+            )
+            app.logger.info("account_facts_sync external_flow_sync status=%s", flow_res.get("status"))
+        except Exception as flow_pub_exc:
+            app.logger.warning("account_facts_sync external_flow_publish_failed err=%s", type(flow_pub_exc).__name__)
     return jsonify({"ok": True, "stored": True}), 200
 
 
