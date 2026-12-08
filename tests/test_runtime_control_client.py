@@ -117,6 +117,32 @@ def test_paused_and_network_error_clamp_live_to_dry_run() -> None:
     assert dry_run is True
 
 
+def test_fail_closed_on_each_conjunction_clause_and_http_schema_errors() -> None:
+    env = {CONTROL_ENDPOINT_ENV: ENDPOINT, CONTROL_TOKEN_ENV: TOKEN}
+    # Even if Console echoes trading_enabled=True, each individual invalid clause must fail closed.
+    negative_controls = [
+        {"found": False, "observation_role": "active", "execution_mode": "live", "strategy_profile": "ibit_smart_dca", "trading_enabled": True},
+        {"found": True, "observation_role": "paused", "execution_mode": "live", "strategy_profile": "ibit_smart_dca", "trading_enabled": True},
+        {"found": True, "observation_role": "active", "execution_mode": "paper", "strategy_profile": "ibit_smart_dca", "trading_enabled": True},
+        {"found": True, "observation_role": "active", "execution_mode": "live", "strategy_profile": "snapshot_only", "trading_enabled": True},
+        {"found": True, "observation_role": "active", "execution_mode": "live", "strategy_profile": None, "trading_enabled": True},
+    ]
+    for ctrl in negative_controls:
+        opener = _FakeOpener(_FakeResp({"ok": True, "schema_version": EXPECTED_SCHEMA, "control": ctrl}))
+        dec = fetch_runtime_control_config(platform="firstrade", account="live", env=env, opener=opener)
+        assert dec.trading_enabled is False, f"expected fail-closed for {ctrl}"
+
+    # HTTP error, invalid JSON, and invalid schema must all fail closed.
+    http_err = _FakeOpener(urllib.error.HTTPError(ENDPOINT, 503, "Service Unavailable", hdrs=None, fp=None))
+    assert fetch_runtime_control_config(platform="firstrade", account="live", env=env, opener=http_err).reason == "control_http_503"
+
+    bad_json = _FakeOpener(_FakeResp(b"not-json"))
+    assert fetch_runtime_control_config(platform="firstrade", account="live", env=env, opener=bad_json).reason == "invalid_control_json"
+
+    bad_schema = _FakeOpener(_FakeResp({"ok": True, "schema_version": "wrong.v1", "control": {}}))
+    assert fetch_runtime_control_config(platform="firstrade", account="live", env=env, opener=bad_schema).reason == "invalid_control_payload"
+
+
 def test_active_live_permits_execution() -> None:
     active_opener = _FakeOpener(_FakeResp({
         "ok": True,
@@ -150,8 +176,10 @@ def test_active_live_permits_execution() -> None:
 
 def test_run_strategy_cycle_clamps_dry_run_when_control_plane_pauses(monkeypatch) -> None:
     observed_dry_run: list[bool] = []
+    seen_env: list[dict[str, str]] = []
 
-    def _fake_gate(dry_run_only: bool, **_kw: object):
+    def _fake_gate(dry_run_only: bool, *, env=None, **_kw: object):
+        seen_env.append(dict(env or {}))
         return True, fetch_runtime_control_config(
             platform="firstrade",
             account="live",
@@ -190,9 +218,14 @@ def test_run_strategy_cycle_clamps_dry_run_when_control_plane_pauses(monkeypatch
         live_order_ack=True,
         max_order_notional_usd=100.0,
     )
+    fake_env = {CONTROL_ENDPOINT_ENV: ENDPOINT, CONTROL_TOKEN_ENV: TOKEN}
     result = rebalance_service.run_strategy_cycle(
         runtime_settings=settings,
-        env_reader=lambda _k, default="": default,
+        env_reader=lambda k, default="": fake_env.get(k, default),
     )
     assert observed_dry_run == [True]
     assert result["dry_run_only"] is True
+    assert seen_env[0][CONTROL_ENDPOINT_ENV] == ENDPOINT
+    assert result["runtime_control"]["configured"] is True
+    assert result["runtime_control"]["trading_enabled"] is False
+    assert result["runtime_control"]["reason"] == "missing_control_token"

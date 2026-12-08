@@ -611,20 +611,56 @@ def run_strategy_cycle(
     verified_account_callback: Callable[[str], None] | None = None,
     bucket_e_settings: BucketERuntimeSettings | None = None,
 ) -> dict[str, Any]:
-    now = _utcnow()
     settings = runtime_settings or load_platform_runtime_settings(project_id_resolver=get_project_id)
     control_env = {
         key: str(env_reader(key, "") or "")
         for key in (CONTROL_ENDPOINT_ENV, CONTROL_TOKEN_ENV, CONTROL_ACCOUNT_ENV)
     }
-    gated_dry_run, _control_decision = apply_runtime_control_gate(
+    gated_dry_run, control_decision = apply_runtime_control_gate(
         bool(settings.dry_run_only),
         platform="firstrade",
         account="live",
         env=control_env,
     )
     if gated_dry_run and not settings.dry_run_only:
+        reason = control_decision.reason if control_decision is not None else "control_plane_clamped"
+        role = control_decision.observation_role if control_decision is not None else "paused"
+        print(
+            f"[Runtime control gate] clamped_to_dry_run reason={reason} role={role}",
+            flush=True,
+        )
         settings = replace(settings, dry_run_only=True)
+    result = _run_strategy_cycle_inner(
+        settings=settings,
+        credentials=credentials,
+        client_factory=client_factory,
+        state_store=state_store,
+        notification_sender=notification_sender,
+        env_reader=env_reader,
+        send_cycle_notification=send_cycle_notification,
+        dispatch_plugin_alerts=dispatch_plugin_alerts,
+        verified_account_callback=verified_account_callback,
+        bucket_e_settings=bucket_e_settings,
+    )
+    if isinstance(result, dict) and control_decision is not None and control_decision.configured:
+        result["runtime_control"] = control_decision.to_diagnostics()
+    return result
+
+
+def _run_strategy_cycle_inner(
+    *,
+    settings: PlatformRuntimeSettings,
+    credentials: FirstradeCredentials | None = None,
+    client_factory: Callable[..., FirstradeBrokerClient] = FirstradeBrokerClient,
+    state_store: GcsStateStore | None = None,
+    notification_sender: Callable[[str], None] | None = None,
+    env_reader: Callable[[str, str | None], str | None] = os.getenv,
+    send_cycle_notification: bool = True,
+    dispatch_plugin_alerts: bool = True,
+    verified_account_callback: Callable[[str], None] | None = None,
+    bucket_e_settings: BucketERuntimeSettings | None = None,
+) -> dict[str, Any]:
+    now = _utcnow()
     bucket_e = bucket_e_settings or load_bucket_e_runtime_settings()
     translator = build_translator(settings.notify_lang)
     plan_a_enforced = bool(
