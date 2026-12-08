@@ -17,7 +17,6 @@ from firstrade_platform.application.external_flow_sync import (
     classify_firstrade_history_row,
     derive_external_flow_sync_url,
     publish_firstrade_external_flows,
-    sync_firstrade_external_flows_best_effort,
 )
 
 
@@ -93,10 +92,11 @@ def test_classifier_accepts_ach_wire_deposit_withdrawal_and_excludes_trades_and_
         assert classify_firstrade_history_row(ignored, account_hash=acct_hash) is None
 
 
-def test_build_payload_and_best_effort_sync() -> None:
+def test_build_payload_preserves_same_day_flows_and_publishes() -> None:
     history = {
         "error": "",
         "items": [
+            {"report_date": "2026-12-02", "trans_str": "ACH DEPOSIT", "symbol": "", "amount": "150.00", "description": "ACH DEPOSIT"},
             {"report_date": "2026-12-02", "trans_str": "ACH DEPOSIT", "symbol": "", "amount": "150.00", "description": "ACH DEPOSIT"},
             {"report_date": "2026-12-03", "trans_str": "BOUGHT", "symbol": "IBIT", "amount": "-50.00", "description": "IBIT BUY"},
             {"report_date": "2026-10-01", "trans_str": "ACH DEPOSIT", "symbol": "", "amount": "500.00", "description": "OUT OF WINDOW"},
@@ -117,8 +117,23 @@ def test_build_payload_and_best_effort_sync() -> None:
     win = payload["externalFlow"]["windows"][0]
     assert win["source"] == FIRSTRADE_EXTERNAL_FLOW_SOURCE
     assert win["currency"] == "USD"
-    assert len(win["records"]) == 1
+    # Two identical same-day deposits get two distinct deterministic source_refs
+    assert len(win["records"]) == 2
+    assert len({r["source_ref"] for r in win["records"]}) == 2
     assert win["records"][0]["amount"] == "150"
+    assert (
+        build_firstrade_external_flow_payload(
+            history,
+            target_id="firstrade-homepage",
+            source_binding_id="d" * 64,
+            account_scope="US",
+            account_selector="default",
+            account_id="synthetic-ft-001",
+            period_start="2026-11-10",
+            period_end="2026-12-08",
+        )
+        == payload
+    )
 
     assert (
         derive_external_flow_sync_url("https://console.example/api/account-facts/sync")
@@ -127,23 +142,11 @@ def test_build_payload_and_best_effort_sync() -> None:
     with pytest.raises(ValueError):
         derive_external_flow_sync_url("http://console.example/api/account-facts/sync")
 
-    class _FakeClient:
-        def get_account_history_read_only(self, _acct: str, _start: str, _end: str):
-            return history
-
-    cfg = SimpleNamespace(
-        target_id="firstrade-homepage",
-        source_binding_id="d" * 64,
+    opener = _FakeOpener(_FakeResp({"ok": True, "stored": True, "unchanged": False, "window_count": 1, "record_count": 2}))
+    res = publish_firstrade_external_flows(
+        payload,
         sync_url="https://console.example/api/account-facts/sync",
         sync_token="synthetic_sync_token_0001",
-    )
-    opener = _FakeOpener(_FakeResp({"ok": True, "stored": True, "unchanged": False, "window_count": 1, "record_count": 1}))
-    res = sync_firstrade_external_flows_best_effort(
-        _FakeClient(),
-        account_id="synthetic-ft-001",
-        config=cfg,
-        account_scope="US",
-        now=datetime(2026, 12, 8, 21, 30, tzinfo=timezone.utc),
         opener=opener,
     )
     assert res["ok"] is True
@@ -220,3 +223,30 @@ def test_account_facts_sync_endpoint_invokes_external_flow_publish(monkeypatch) 
     assert len(published_flows) == 1
     assert published_flows[0]["externalFlow"]["windows"][0]["source"] == FIRSTRADE_EXTERNAL_FLOW_SOURCE
     assert len(published_flows[0]["externalFlow"]["windows"][0]["records"]) == 1
+
+    # Failure in history read must NOT break /account-facts-sync
+    class _BrokenHistoryClient(_StubClient):
+        def get_account_history_read_only(self, *_a):
+            raise RuntimeError("history_down")
+
+    monkeypatch.setattr(ft_main, "READ_ONLY_ACCOUNT_FACTS_CLIENT_BUILDER", lambda: _BrokenHistoryClient())
+    resp_hist_err = ft_main.app.test_client().post(
+        "/account-facts-sync",
+        headers={"Authorization": "Bearer synthetic_sync_token_0001"},
+    )
+    assert resp_hist_err.status_code == 200
+    assert resp_hist_err.get_json() == {"ok": True, "stored": True}
+
+    # Unexpected exception in publish_firstrade_external_flows must NOT turn /account-facts-sync into 500
+    monkeypatch.setattr(ft_main, "READ_ONLY_ACCOUNT_FACTS_CLIENT_BUILDER", lambda: _StubClient())
+    monkeypatch.setattr(
+        ft_main,
+        "publish_firstrade_external_flows",
+        lambda *_a, **_k: (_ for _ in ()).throw(ValueError("invalid_sync_url")),
+    )
+    resp_pub_err = ft_main.app.test_client().post(
+        "/account-facts-sync",
+        headers={"Authorization": "Bearer synthetic_sync_token_0001"},
+    )
+    assert resp_pub_err.status_code == 200
+    assert resp_pub_err.get_json() == {"ok": True, "stored": True}

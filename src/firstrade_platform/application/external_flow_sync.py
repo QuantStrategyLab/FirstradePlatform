@@ -107,6 +107,7 @@ def classify_firstrade_history_row(
     row: Mapping[str, Any],
     *,
     account_hash: str,
+    occurrence_index: int = 0,
 ) -> dict[str, Any] | None:
     """Classify one Firstrade account_history row into an external_flow.v2 record or None."""
     if not isinstance(row, Mapping):
@@ -142,8 +143,15 @@ def classify_firstrade_history_row(
 
     flow_type = "deposit" if amount > 0 else "withdrawal"
     amount_text = _format_decimal(amount)
+    native_id = str(
+        row.get("id")
+        or row.get("transaction_id")
+        or row.get("reference")
+        or ""
+    ).strip()
+    identity_tail = f"{native_id}\0{description}" if native_id else f"{description}\0occ={occurrence_index}"
     source_ref = hashlib.sha256(
-        f"{FIRSTRADE_EXTERNAL_FLOW_SOURCE}\0{account_hash}\0{effective_date}\0{amount_text}\0{trans_str}\0{description}".encode("utf-8")
+        f"{FIRSTRADE_EXTERNAL_FLOW_SOURCE}\0{account_hash}\0{effective_date}\0{amount_text}\0{trans_str}\0{identity_tail}".encode("utf-8")
     ).hexdigest()
     return {
         "source_ref": source_ref,
@@ -185,10 +193,21 @@ def build_firstrade_external_flow_payload(
 
     acct_hash = hashlib.sha256(str(account_id or "").strip().encode("utf-8")).hexdigest()
     by_ref: dict[str, dict[str, Any]] = {}
+    occurrence_counts: dict[tuple[str, str, str, str], int] = {}
     for row in raw_items:
-        rec = classify_firstrade_history_row(row, account_hash=acct_hash)
+        if not isinstance(row, Mapping):
+            continue
+        occ_key = (
+            str(row.get("report_date") or "").strip(),
+            str(row.get("amount") or "").strip(),
+            str(row.get("trans_str") or "").strip(),
+            str(row.get("description") or "").strip(),
+        )
+        occ_idx = occurrence_counts.get(occ_key, 0)
+        rec = classify_firstrade_history_row(row, account_hash=acct_hash, occurrence_index=occ_idx)
         if rec is None:
             continue
+        occurrence_counts[occ_key] = occ_idx + 1
         eff_d = date.fromisoformat(rec["effective_date"])
         if start_d <= eff_d <= end_d:
             by_ref[rec["source_ref"]] = rec
@@ -276,41 +295,3 @@ def publish_firstrade_external_flows(
         "window_count": ack.get("window_count"),
         "record_count": ack.get("record_count"),
     }
-
-
-def sync_firstrade_external_flows_best_effort(
-    client: Any,
-    *,
-    account_id: str,
-    config: Any,
-    account_scope: str,
-    now: datetime | None = None,
-    opener: Any = None,
-) -> dict[str, Any]:
-    """Read-only, non-fatal external cash-flow sync using an already-connected Firstrade client."""
-    reader = getattr(client, "get_account_history_read_only", None)
-    if not callable(reader):
-        return {"ok": False, "status": "history_reader_unavailable"}
-    now_dt = now if now is not None else datetime.now(timezone.utc)
-    end_d = now_dt.date()
-    start_d = end_d - timedelta(days=30)
-    try:
-        history_payload = reader(account_id, start_d.isoformat(), end_d.isoformat())
-        payload = build_firstrade_external_flow_payload(
-            history_payload,
-            target_id=str(getattr(config, "target_id", "")),
-            source_binding_id=str(getattr(config, "source_binding_id", "")),
-            account_scope=account_scope,
-            account_selector="default",
-            account_id=account_id,
-            period_start=start_d.isoformat(),
-            period_end=end_d.isoformat(),
-        )
-        return publish_firstrade_external_flows(
-            payload,
-            sync_url=str(getattr(config, "sync_url", "")),
-            sync_token=str(getattr(config, "sync_token", "")),
-            opener=opener,
-        )
-    except Exception as exc:
-        return {"ok": False, "status": f"error_{type(exc).__name__}"}

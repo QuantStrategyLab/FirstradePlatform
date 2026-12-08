@@ -671,7 +671,6 @@ def _handle_reconciliation():
     if not reconciliation_enabled(os.getenv):
         return jsonify({"status": "blocked", "reason": "broker_reconciliation_disabled"}), 503
     client = None
-    external_flow_payload = None
     try:
         settings = _runtime_settings()
         runtime_target = settings.runtime_target
@@ -1249,12 +1248,15 @@ def account_facts_sync():
         return jsonify({"ok": False, "error": exc.reason_code}), status
     app.logger.info("account_facts_sync published ok")
     if external_flow_payload is not None:
-        flow_res = publish_firstrade_external_flows(
-            external_flow_payload,
-            sync_url=config.sync_url,
-            sync_token=config.sync_token,
-        )
-        app.logger.info("account_facts_sync external_flow_sync status=%s", flow_res.get("status"))
+        try:
+            flow_res = publish_firstrade_external_flows(
+                external_flow_payload,
+                sync_url=config.sync_url,
+                sync_token=config.sync_token,
+            )
+            app.logger.info("account_facts_sync external_flow_sync status=%s", flow_res.get("status"))
+        except Exception as flow_pub_exc:
+            app.logger.warning("account_facts_sync external_flow_publish_failed err=%s", type(flow_pub_exc).__name__)
     return jsonify({"ok": True, "stored": True}), 200
 
 
