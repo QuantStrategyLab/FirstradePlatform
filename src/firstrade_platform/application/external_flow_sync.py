@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
@@ -197,17 +197,20 @@ def build_firstrade_external_flow_payload(
     for row in raw_items:
         if not isinstance(row, Mapping):
             continue
+        probe = classify_firstrade_history_row(row, account_hash=acct_hash, occurrence_index=0)
+        if probe is None:
+            continue
         occ_key = (
-            str(row.get("report_date") or "").strip(),
-            str(row.get("amount") or "").strip(),
+            probe["effective_date"],
+            probe["amount"],
             str(row.get("trans_str") or "").strip(),
             str(row.get("description") or "").strip(),
         )
         occ_idx = occurrence_counts.get(occ_key, 0)
-        rec = classify_firstrade_history_row(row, account_hash=acct_hash, occurrence_index=occ_idx)
+        occurrence_counts[occ_key] = occ_idx + 1
+        rec = probe if occ_idx == 0 else classify_firstrade_history_row(row, account_hash=acct_hash, occurrence_index=occ_idx)
         if rec is None:
             continue
-        occurrence_counts[occ_key] = occ_idx + 1
         eff_d = date.fromisoformat(rec["effective_date"])
         if start_d <= eff_d <= end_d:
             by_ref[rec["source_ref"]] = rec
