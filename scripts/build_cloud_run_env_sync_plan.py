@@ -5,7 +5,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -17,10 +17,13 @@ UES_SRC = ROOT.parent / "UsEquityStrategies" / "src"
 
 
 def _has_catalog_marker(candidate: Path, package_name: str, marker: str) -> bool:
-    catalog_path = candidate / package_name / "catalog.py"
-    if not catalog_path.exists():
-        return False
-    return marker in catalog_path.read_text(encoding="utf-8")
+    # Imported lazily so the sibling QPK source checkout can win over the
+    # installed wheel while the repository search path is still being built.
+    from quant_platform_kit.common.cloud_run_env_sync import (
+        has_catalog_marker as _shared_has_catalog_marker,
+    )
+
+    return _shared_has_catalog_marker(candidate, package_name, marker)
 
 
 def _should_add_local_src(candidate: Path) -> bool:
@@ -53,6 +56,18 @@ from firstrade_platform.strategy_registry import (  # noqa: E402
     FIRSTRADE_PLATFORM,
     get_platform_profile_status_matrix,
     resolve_strategy_definition,
+)
+from quant_platform_kit.common.cloud_run_env_sync import (  # noqa: E402
+    coerce_env_value,
+    coerce_mapping,
+    derive_strategy_env_defaults,
+    first_non_empty,
+    load_platform_config,
+    load_target_entries,
+    resolve_runtime_target,
+    runtime_target_enabled,
+    target_env_value,
+    target_field,
 )
 from us_equity_strategies.runtime_adapters import (  # noqa: E402
     describe_platform_runtime_requirements,
@@ -236,61 +251,8 @@ BUCKET_E_QSL_ALIASES = (
 # Strategy-derived vars: auto-populated from platform-config.json defaults.
 def _derive_strategy_env_defaults(strategy_config: dict) -> dict[str, str]:
     """Derive env var defaults from a strategy's platform-config.json entry."""
-    if not strategy_config:
-        return {}
-    features = strategy_config.get("features", {})
-    income = strategy_config.get("income_layer_defaults", {})
-    options = strategy_config.get("option_overlay_defaults", {})
-    dca = strategy_config.get("dca_defaults", {})
-    defaults: dict[str, str] = {}
 
-    # --- Features ---
-    for feat_key, env_key in (
-        ("income_layer", "INCOME_LAYER_ENABLED"),
-        ("option_overlay", "OPTION_OVERLAY_ENABLED"),
-    ):
-        if feat_key in features:
-            defaults[env_key] = str(features[feat_key]).lower()
-
-    # --- Income-layer defaults ---
-    for cfg_key, env_key in (
-        ("start_usd", "INCOME_LAYER_START_USD"),
-        ("max_ratio", "INCOME_LAYER_MAX_RATIO"),
-    ):
-        if cfg_key in income and income[cfg_key] is not None:
-            defaults[env_key] = str(income[cfg_key])
-
-    allocations = income.get("allocations") if isinstance(income, dict) else None
-    if isinstance(allocations, dict):
-        for symbol in ("QQQI", "SPYI"):
-            weight = allocations.get(symbol)
-            if weight is not None:
-                defaults[f"{symbol}_INCOME_RATIO"] = str(weight)
-
-    # --- Option-overlay defaults ---
-    for cfg_key, env_key in (
-        ("growth_enabled", "OPTION_GROWTH_OVERLAY_ENABLED"),
-        ("income_enabled", "OPTION_INCOME_OVERLAY_ENABLED"),
-        ("income_recipe", "OPTION_INCOME_OVERLAY_RECIPE"),
-        ("income_start_usd", "OPTION_INCOME_OVERLAY_START_USD"),
-        ("nav_risk_ratio", "OPTION_INCOME_OVERLAY_NAV_RISK_RATIO"),
-        ("growth_recipe", "OPTION_GROWTH_OVERLAY_RECIPE"),
-        ("growth_start_usd", "OPTION_GROWTH_OVERLAY_START_USD"),
-        ("nav_budget_ratio", "OPTION_GROWTH_OVERLAY_NAV_BUDGET_RATIO"),
-    ):
-        if cfg_key in options and options[cfg_key] is not None:
-            value = options[cfg_key]
-            defaults[env_key] = str(value).lower() if isinstance(value, bool) else str(value)
-
-    # --- DCA defaults ---
-    for cfg_key, env_key in (
-        ("default_mode", "DCA_MODE"),
-        ("default_base_investment_usd", "DCA_BASE_INVESTMENT_USD"),
-    ):
-        if cfg_key in dca and dca[cfg_key] is not None:
-            defaults[env_key] = str(dca[cfg_key])
-
-    return defaults
+    return derive_strategy_env_defaults(strategy_config)
 
 
 # All vars that can appear as env values (union of platform-generic + strategy-derived).
@@ -326,12 +288,6 @@ OPTIONAL_TARGET_ENV = PLATFORM_GENERIC_ENV + (
 PLATFORM_CONFIG_ENV = "PLATFORM_CONFIG_JSON"
 
 
-def _require_platform_config_object(config: object, source: str) -> dict:
-    if not isinstance(config, dict):
-        raise ValueError(f"{source} must contain a JSON object")
-    return config
-
-
 def _load_platform_config(env: Mapping[str, str]) -> dict:
     """Load platform-config.json, preferring explicit env var, falling back to a
     bundled copy or fetching from the QuantRuntimeSettings repo.
@@ -339,49 +295,14 @@ def _load_platform_config(env: Mapping[str, str]) -> dict:
     Planning must stop when none of those sources is available: an empty config
     silently drops every strategy-derived variable into ``remove_env_vars``.
     """
-    raw = str(env.get(PLATFORM_CONFIG_ENV, "") or "").strip()
-    if raw:
-        try:
-            loaded = json.loads(raw)
-        except json.JSONDecodeError:
-            path = Path(raw)
-            if not path.exists():
-                raise FileNotFoundError(f"PLATFORM_CONFIG_JSON file not found: {raw}")
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-        return _require_platform_config_object(loaded, PLATFORM_CONFIG_ENV)
 
-    bundled = ROOT / "platform-config.json"
-    if bundled.exists():
-        return _require_platform_config_object(
-            json.loads(bundled.read_text(encoding="utf-8")), "bundled platform-config.json"
-        )
-
-    import subprocess
-
-    unavailable = (
-        "platform config unavailable: set PLATFORM_CONFIG_JSON or authenticate gh; "
-        "refusing to plan environment removals"
+    return load_platform_config(
+        env,
+        bundled_path=ROOT / "platform-config.json",
+        require_non_empty=True,
+        gh_repo="QuantStrategyLab/QuantRuntimeSettings",
     )
-    try:
-        result = subprocess.run(
-            ["gh", "api",
-             "repos/QuantStrategyLab/QuantRuntimeSettings/contents/platform-config.json",
-             "--jq", ".content"],
-            capture_output=True, text=True, timeout=15,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise RuntimeError(unavailable) from exc
-    if result.returncode != 0 or not result.stdout.strip():
-        raise RuntimeError(unavailable)
-    import base64
-    try:
-        loaded = json.loads(base64.b64decode(result.stdout.strip()).decode("utf-8"))
-    except (ValueError, UnicodeDecodeError) as exc:
-        raise RuntimeError("platform config response is invalid") from exc
-    try:
-        return _require_platform_config_object(loaded, "platform config response")
-    except ValueError as exc:
-        raise RuntimeError("platform config response is invalid") from exc
+
 
 def build_sync_plan(env: Mapping[str, str] = os.environ) -> dict[str, object]:
     platform_config = _load_platform_config(env)
@@ -420,30 +341,9 @@ def build_sync_plan(env: Mapping[str, str] = os.environ) -> dict[str, object]:
 def _load_target_entries(
     env: Mapping[str, str],
 ) -> tuple[list[dict[str, object]], Mapping[str, object], bool]:
-    raw_targets = str(env.get(TARGETS_JSON_ENV, "") or "").strip()
-    if raw_targets:
-        payload = json.loads(raw_targets)
-        if isinstance(payload, Mapping):
-            raw_entries = payload.get("targets")
-            defaults = _coerce_mapping(payload.get("defaults") or {})
-        else:
-            raw_entries = payload
-            defaults = {}
-        if not isinstance(raw_entries, Sequence) or isinstance(raw_entries, (str, bytes)):
-            raise ValueError(f"{TARGETS_JSON_ENV} must be a JSON array or object with targets")
-        entries = [_coerce_mapping(item) for item in raw_entries]
-        return entries, defaults, True
-
-    raw_services = str(env.get("CLOUD_RUN_SERVICES", "") or "")
-    if not raw_services:
-        raw_services = str(env.get("CLOUD_RUN_SERVICE", "") or "")
-    services = [
-        item
-        for chunk in raw_services.replace(";", ",").replace("\n", ",").split(",")
-        for item in [chunk]
-        if item.strip()
-    ]
-    return [{"service": service} for service in services], {}, False
+    # Firstrade keeps legacy service names byte-for-byte; trimming them would
+    # change the deployed service identity.
+    return load_target_entries(env, strip_services=False)
 
 
 def _build_target_plan(
@@ -456,9 +356,8 @@ def _build_target_plan(
     platform_config: dict,
 ) -> dict[str, object]:
     service_name = _first_non_empty(
-        _target_field(target, defaults, "service"),
-        _target_field(target, defaults, "service_name"),
-        _target_field(target, defaults, "cloud_run_service"),
+        target_field(target, "service", "service_name", "cloud_run_service"),
+        target_field(defaults, "service", "service_name", "cloud_run_service"),
     )
     runtime_target = _resolve_runtime_target(target, defaults, env, per_service_mode)
     if not service_name:
@@ -919,14 +818,7 @@ def _validate_profile_inputs(
 
 
 def _runtime_target_enabled(env_values: Mapping[str, str]) -> bool:
-    raw = str(env_values.get("RUNTIME_TARGET_ENABLED") or "").strip().lower()
-    if not raw:
-        return True
-    if raw in {"1", "true", "yes", "on"}:
-        return True
-    if raw in {"0", "false", "no", "off"}:
-        return False
-    raise ValueError("RUNTIME_TARGET_ENABLED must be true or false")
+    return runtime_target_enabled({}, env_values)
 
 
 def _resolve_runtime_target(
@@ -935,37 +827,19 @@ def _resolve_runtime_target(
     env: Mapping[str, str],
     per_service_mode: bool,
 ) -> dict[str, object]:
-    configured_service = str(_first_non_empty(
-        _target_field(target, defaults, "service"),
-        _target_field(target, defaults, "service_name"),
-        _target_field(target, defaults, "cloud_run_service"),
-    ) or "").strip()
-    current_service = str(env.get("CLOUD_RUN_SERVICE", "") or "").strip()
-    environment_target = str(env.get("RUNTIME_TARGET_JSON", "") or "").strip()
-
-    # An environment-scoped switch is the desired state for its exact service.
-    # It must not be silently replaced by a legacy repository service inventory;
-    # sibling services continue to use their own inventory entries.
-    raw = environment_target if (
-        per_service_mode and environment_target and configured_service == current_service
-    ) else _first_non_empty(
-        _target_field(target, defaults, "runtime_target"),
-        _target_field(target, defaults, "runtime_target_json"),
+    # The shared helper derives per-service mode from the inventory variable;
+    # keep the explicit firstrade flag authoritative for direct callers.
+    mode_matches_env = per_service_mode == bool(
+        str(env.get(TARGETS_JSON_ENV, "") or "").strip()
     )
-    if raw is None and not per_service_mode:
-        raw = str(env.get("RUNTIME_TARGET_JSON", "") or "").strip() or None
-    if raw is None:
-        raise ValueError(
-            f"{TARGETS_JSON_ENV}.targets[].runtime_target is required in per-service mode"
-        )
-    if isinstance(raw, Mapping):
-        return dict(raw)
-    if isinstance(raw, str):
-        loaded = json.loads(raw)
-        if not isinstance(loaded, Mapping):
-            raise ValueError("runtime_target_json must decode to a JSON object")
-        return dict(loaded)
-    raise ValueError("runtime_target must be a JSON object or JSON object string")
+    if mode_matches_env:
+        return resolve_runtime_target(target, defaults, env)
+    synthetic_env = dict(env)
+    if per_service_mode:
+        synthetic_env[TARGETS_JSON_ENV] = "[]"
+    else:
+        synthetic_env.pop(TARGETS_JSON_ENV, None)
+    return resolve_runtime_target(target, defaults, synthetic_env)
 
 
 def _target_env_value(
@@ -977,13 +851,15 @@ def _target_env_value(
     per_service_mode: bool,
     allow_shared_fallback: bool,
 ) -> str | None:
-    raw = _first_non_empty(
-        _target_field(target, defaults, env_name),
-        _target_field(target, defaults, env_name.lower()),
+    value = target_env_value(
+        target,
+        defaults,
+        env,
+        env_name,
+        shared_fallback_env={env_name} if allow_shared_fallback else (),
+        allow_root_fallback=not per_service_mode,
     )
-    if raw is None and (not per_service_mode or allow_shared_fallback):
-        raw = str(env.get(env_name, "") or "").strip() or None
-    return _coerce_env_value(raw)
+    return value or None
 
 
 def _target_field(
@@ -991,37 +867,23 @@ def _target_field(
     defaults: Mapping[str, object],
     name: str,
 ) -> object | None:
-    for source in (target, _coerce_mapping(target.get("env") or {}), defaults, _coerce_mapping(defaults.get("env") or {})):
-        if name in source:
-            return source[name]
+    for source in (target, defaults):
+        value = target_field(source, name)
+        if value is not None:
+            return value
     return None
 
 
 def _coerce_mapping(value: object) -> Mapping[str, object]:
-    if not isinstance(value, Mapping):
-        raise ValueError("Expected a JSON object")
-    return value
+    return coerce_mapping(value)
 
 
 def _coerce_env_value(value: object) -> str | None:
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, (Mapping, list, tuple)):
-        return json.dumps(value, separators=(",", ":"), sort_keys=True)
-    text = str(value).strip()
-    return text or None
+    return coerce_env_value(value) or None
 
 
 def _first_non_empty(*values: object | None) -> object | None:
-    for value in values:
-        if value is None:
-            continue
-        if isinstance(value, str) and not value.strip():
-            continue
-        return value
-    return None
+    return first_non_empty(*values) or None
 
 
 def main() -> int:

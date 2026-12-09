@@ -8,19 +8,45 @@ import json
 import os
 import re
 import subprocess
-import sys
-import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from quant_platform_kit.common.execution_heartbeat_io import (
+    base_report_uris,
+    cat_gcs_json,
+    describe_scheduler_job,
+    enabled_value,
+    env_bool,
+    hydrate_runtime_target_schedules,
+    list_gcs_objects,
+    load_telegram_token_from_secret,
+    month_segments,
+    notice,
+    notification_locale,
+    object_updated_at,
+    object_uri,
+    parse_timestamp,
+    payload_account_scope,
+    payload_service_name,
+    report_errors,
+    report_execution_status,
+    report_globs,
+    report_notification_failure,
+    report_status,
+    run_gcloud,
+    runtime_target_enabled,
+    runtime_target_payload,
+    scheduler_location,
+    send_telegram,
+    split_values,
+    telegram_secret_project,
+)
 from quant_platform_kit.common.execution_receipts import validate_execution_receipt
 from quant_platform_kit.common.operational_notification_localization import (
     format_operational_alert,
     format_operational_heartbeat_status,
-    operational_notification_text,
-    resolve_operational_notification_locale,
 )
 
 from quant_platform_kit.common.runtime_heartbeat_policy import filter_due_targets, filter_services_for_targets, load_runtime_targets, match_payload_target, runtime_target_configuration_has_enabled_targets, runtime_target_configuration_present, target_key, target_label, target_latest_due_at
@@ -42,35 +68,23 @@ DEFAULT_REJECT_STAGES = {"ERROR", "EXECUTION_BLOCKED", "FAILED", "FAILURE"}
 
 
 def _split_values(raw: str | None) -> list[str]:
-    if not raw:
-        return []
-    return [part.strip() for part in re.split(r"[,;\n]+", raw) if part.strip()]
+    return split_values(raw)
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
-    value = (os.environ.get(name) or "").strip().lower()
-    if not value:
-        return default
-    return value in {"1", "true", "yes", "y", "on"}
+    return env_bool(name, default)
 
 
 def _notification_locale() -> str:
-    return resolve_operational_notification_locale(os.environ.get("NOTIFY_LANG"))
+    return notification_locale()
 
 
 def _notice(key: str, /, **values: object) -> str:
-    return operational_notification_text(_notification_locale(), key, **values)
+    return notice(key, **values)
 
 
 def _enabled_value(value: Any, *, default: bool = True) -> bool:
-    if value is None:
-        return default
-    text = str(value).strip().lower()
-    if not text:
-        return default
-    if text in {"0", "false", "no", "n", "off"}:
-        return False
-    return True
+    return enabled_value(value, default=default)
 
 
 def _parse_day_of_month_field(raw: str) -> set[int] | None:
@@ -110,21 +124,11 @@ def _parse_day_of_month_field(raw: str) -> set[int] | None:
 
 
 def _runtime_target_payload() -> dict[str, Any]:
-    raw = (os.environ.get("RUNTIME_TARGET_JSON") or "").strip()
-    if not raw:
-        return {}
-    try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError:
-        return {}
-    return payload if isinstance(payload, dict) else {}
+    return runtime_target_payload()
 
 
 def _runtime_target_enabled() -> bool:
-    value: Any = os.environ.get("RUNTIME_TARGET_ENABLED")
-    if value is None:
-        value = _runtime_target_payload().get("runtime_target_enabled")
-    return _enabled_value(value, default=True)
+    return runtime_target_enabled()
 
 
 def _runtime_target_scheduler() -> dict[str, Any]:
@@ -164,55 +168,26 @@ def _heartbeat_skip_reason_for_schedule(since: dt.datetime, now: dt.datetime) ->
 
 
 def _parse_timestamp(value: Any, *, require_timezone: bool = False) -> dt.datetime | None:
-    if not value:
-        return None
-    text = str(value).strip().replace("Z", "+00:00")
-    try:
-        parsed = dt.datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        if require_timezone:
-            return None
-        parsed = parsed.replace(tzinfo=dt.timezone.utc)
-    return parsed.astimezone(dt.timezone.utc)
+    return parse_timestamp(value, require_timezone=require_timezone)
 
 
 def _month_segments(start: dt.datetime, end: dt.datetime) -> list[str]:
-    months = []
-    cursor = dt.datetime(start.year, start.month, 1, tzinfo=dt.timezone.utc)
-    end_cursor = dt.datetime(end.year, end.month, 1, tzinfo=dt.timezone.utc)
-    while cursor <= end_cursor:
-        month = f"{cursor.year:04d}-{cursor.month:02d}"
-        months.append(month)
-        months.append(month.replace("-", "_"))
-        if cursor.month == 12:
-            cursor = dt.datetime(cursor.year + 1, 1, 1, tzinfo=dt.timezone.utc)
-        else:
-            cursor = dt.datetime(cursor.year, cursor.month + 1, 1, tzinfo=dt.timezone.utc)
-    return months
+    # Firstrade archives use both separators; keep hyphen and underscore paths.
+    segments: list[str] = []
+    for month in month_segments(start, end):
+        segments.extend([month, month.replace("-", "_")])
+    return segments
 
 
 def _base_report_uris() -> list[str]:
-    uris = _split_values(os.environ.get("RUNTIME_HEARTBEAT_GCS_URIS"))
-    uris.extend(_split_values(os.environ.get("EXECUTION_REPORT_GCS_URI")))
-
-    state_bucket = (os.environ.get("FIRSTRADE_GCS_STATE_BUCKET") or "").strip()
-    if not uris and state_bucket:
-        state_prefix = (os.environ.get("FIRSTRADE_STATE_PREFIX") or "firstrade-platform").strip("/")
-        base = f"gs://{state_bucket}"
-        if state_prefix:
-            base = f"{base}/{state_prefix}"
-        uris.append(f"{base}/strategy-runs")
-
-    seen = set()
-    unique = []
-    for uri in uris:
-        clean = uri.rstrip("/")
-        if clean and clean not in seen:
-            seen.add(clean)
-            unique.append(clean)
-    return unique
+    has_explicit = bool(
+        _split_values(os.environ.get("RUNTIME_HEARTBEAT_GCS_URIS"))
+        or _split_values(os.environ.get("EXECUTION_REPORT_GCS_URI"))
+    )
+    if has_explicit:
+        return base_report_uris(os.environ)
+    # The state bucket is Firstrade's fallback-only report root.
+    return base_report_uris(os.environ, include_firstrade_state_bucket=True)
 
 
 def _load_required_services() -> list[str]:
@@ -285,39 +260,35 @@ def _load_required_services() -> list[str]:
 
 
 def _report_globs(since: dt.datetime, now: dt.datetime) -> list[str]:
-    explicit = _split_values(os.environ.get("RUNTIME_HEARTBEAT_GCS_GLOBS"))
-    if explicit:
-        return explicit
-    globs = []
-    platform = (os.environ.get("RUNTIME_HEARTBEAT_REPORT_PLATFORM") or "").strip("/")
-    for base in _base_report_uris():
-        if platform and not base.rstrip("/").endswith(f"/{platform}"):
-            base = f"{base}/{platform}"
-        for month in _month_segments(since, now):
-            globs.append(f"{base}/**/{month}/*.json")
-    return globs
+    patterns = report_globs(
+        since,
+        now,
+        env=os.environ,
+        base_uris=_base_report_uris(),
+    )
+    if _split_values(os.environ.get("RUNTIME_HEARTBEAT_GCS_GLOBS")):
+        return patterns
+    # The shared globs use "YYYY-MM"; Firstrade also scans "YYYY_MM" archives.
+    expanded: list[str] = []
+    for pattern in patterns:
+        expanded.append(pattern)
+        prefix, separator, tail = pattern.partition("/**/")
+        if not separator:
+            continue
+        month, _, remainder = tail.partition("/")
+        if re.fullmatch(r"\d{4}-\d{2}", month):
+            expanded.append(
+                f"{prefix}/**/{month.replace('-', '_')}/{remainder}"
+            )
+    return expanded
 
 
 def _run_gcloud(args: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(args, text=True, capture_output=True, check=False)
+    return run_gcloud(args)
 
 
 def _scheduler_location() -> str:
-    return (
-        os.environ.get("RUNTIME_HEARTBEAT_SCHEDULER_LOCATION")
-        or os.environ.get("CLOUD_RUN_REGION")
-        or "us-central1"
-    )
-
-
-def _scheduler_job_name_candidates(service: str) -> list[str]:
-    service_name = str(service or "").strip()
-    if not service_name:
-        return []
-    candidates = [f"{service_name}-scheduler"]
-    if service_name.endswith("-service"):
-        candidates.append(f"{service_name.removesuffix('-service')}-scheduler")
-    return list(dict.fromkeys(candidates))
+    return scheduler_location()
 
 
 def _describe_scheduler_job(
@@ -325,33 +296,13 @@ def _describe_scheduler_job(
     *,
     project: str | None,
 ) -> dict[str, Any] | None:
-    command = [
-        "gcloud",
-        "scheduler",
-        "jobs",
-        "describe",
+    return describe_scheduler_job(
         job_name,
-        "--location",
-        _scheduler_location(),
-        "--format=json",
-    ]
-    if project:
-        command.extend(["--project", project])
-    result = _run_gcloud(command)
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "").strip()
-        if "not_found" in detail.lower() or "not found" in detail.lower():
-            return None
-        raise RuntimeError(detail or f"gcloud scheduler jobs describe failed for {job_name}")
-    if not result.stdout.strip():
-        return None
-    try:
-        payload = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(
-            f"gcloud scheduler jobs describe returned invalid JSON for {job_name}: {exc}"
-        ) from exc
-    return payload if isinstance(payload, dict) else None
+        project=project,
+        location=_scheduler_location(),
+        env=os.environ,
+        runner=_run_gcloud,
+    )
 
 
 def _hydrate_runtime_target_schedules(
@@ -359,135 +310,62 @@ def _hydrate_runtime_target_schedules(
     *,
     project: str | None,
 ) -> list[dict[str, Any]]:
-    hydrated: list[dict[str, Any]] = []
-    for target in targets:
-        scheduler = target.get("scheduler")
-        effective_scheduler = dict(scheduler) if isinstance(scheduler, dict) else {}
-        if len(str(effective_scheduler.get("main_time") or "").split()) == 5:
-            hydrated.append(target)
-            continue
-        if not _env_bool("RUNTIME_HEARTBEAT_SCHEDULER_AWARE", True):
-            raise RuntimeError(
-                "runtime target schedule is incomplete and scheduler lookup is disabled"
-            )
-        service = str(target.get("service") or "").strip()
-        job = None
-        for job_name in _scheduler_job_name_candidates(service):
-            job = _describe_scheduler_job(job_name, project=project)
-            if job is not None:
-                break
-        schedule = str((job or {}).get("schedule") or "").strip()
-        if len(schedule.split()) != 5:
-            raise RuntimeError(
-                f"unable to resolve effective five-field scheduler cron for {service or '<unknown-service>'}"
-            )
-        timezone_name = str((job or {}).get("timeZone") or "").strip()
-        effective_scheduler["main_time"] = schedule
-        if timezone_name:
-            effective_scheduler["timezone"] = timezone_name
-        hydrated.append({**target, "scheduler": effective_scheduler})
-    return hydrated
+    return hydrate_runtime_target_schedules(
+        targets,
+        project=project,
+        env=os.environ,
+        describe_job=_describe_scheduler_job,
+    )
+
+
+def _project_runner(project: str | None):
+    if not project:
+        return _run_gcloud
+
+    def runner(args: list[str]) -> subprocess.CompletedProcess[str]:
+        return _run_gcloud([*args, "--project", project])
+
+    return runner
 
 
 def _list_gcs_objects(gcs_glob: str, *, project: str | None) -> list[dict[str, Any]]:
-    command = ["gcloud", "storage", "ls", "--json", gcs_glob]
-    if project:
-        command.extend(["--project", project])
-    result = _run_gcloud(command)
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "").strip()
-        if "matched no objects" in detail.lower() or "no urls matched" in detail.lower():
-            return []
-        raise RuntimeError(detail or f"gcloud storage ls failed for {gcs_glob}")
-    if not result.stdout.strip():
-        return []
-    try:
-        payload = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"gcloud storage ls returned invalid JSON for {gcs_glob}: {exc}") from exc
-    return payload if isinstance(payload, list) else []
+    return list_gcs_objects(gcs_glob, runner=_project_runner(project))
 
 
 def _cat_gcs_json(uri: str, *, project: str | None) -> dict[str, Any] | None:
-    clean_uri = uri.split("#", 1)[0]
-    command = ["gcloud", "storage", "cat", clean_uri]
-    if project:
-        command.extend(["--project", project])
-    result = _run_gcloud(command)
-    if result.returncode != 0:
-        print(f"Unable to read report {clean_uri}: {(result.stderr or result.stdout).strip()}", file=sys.stderr)
-        return None
-    try:
-        payload = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        print(f"Report is not valid JSON: {clean_uri}", file=sys.stderr)
-        return None
-    return payload if isinstance(payload, dict) else None
+    payload = cat_gcs_json(uri, runner=_project_runner(project))
+    return payload or None
 
 
 def _object_uri(entry: dict[str, Any]) -> str:
-    return str(entry.get("url") or "").split("#", 1)[0]
+    return object_uri(entry)
 
 
 def _object_updated_at(entry: dict[str, Any]) -> dt.datetime | None:
-    metadata = entry.get("metadata") or {}
-    return _parse_timestamp(metadata.get("updated") or metadata.get("timeCreated"))
+    return object_updated_at(entry)
 
 
 def _report_errors(payload: dict[str, Any]) -> list[Any]:
-    errors = []
-    for scope in (payload, payload.get("summary"), payload.get("diagnostics")):
-        if not isinstance(scope, dict):
-            continue
-        for key in ("errors", "error", "plugin_error", "persistence_error", "report_persistence_error", "strategy_plugin_error", "strategy_plugin_alert_error", "strategy_run_persistence_error", "market_hours_check_error"):
-            value = scope.get(key)
-            if value:
-                errors.extend(value if isinstance(value, list) else [value])
-        error_summary = scope.get("error_summary")
-        if isinstance(error_summary, dict) and error_summary.get("errors"):
-            value = error_summary["errors"]
-            errors.extend(value if isinstance(value, list) else [value])
-    return errors
-
+    return report_errors(payload)
 
 
 def _report_status(payload: dict[str, Any]) -> tuple[str, str]:
     summary = payload.get("summary")
     summary = summary if isinstance(summary, dict) else {}
-    status = str(payload.get("status") or summary.get("status") or "").strip()
     stage = str(payload.get("stage") or summary.get("stage") or "").strip()
-    return status, stage
-
+    return report_status(payload), stage
 
 
 def _report_notification_failure(payload: dict[str, Any]) -> str:
-    scopes = [payload]
-    summary = payload.get("summary")
-    if isinstance(summary, dict):
-        scopes.append(summary)
-    for scope in scopes:
-        delivery_summary = scope.get("notification_delivery_summary")
-        if isinstance(delivery_summary, dict) and delivery_summary.get("all_acknowledged") is False:
-            return "notification delivery not acknowledged"
-        if scope.get("notification_error") and scope.get("notification_suppressed") is not True:
-            return "notification delivery failed"
-    return ""
+    return report_notification_failure(payload) or ""
 
 
 def _payload_service_name(payload: dict[str, Any]) -> str:
-    runtime_target = payload.get("runtime_target")
-    service = payload.get("service_name")
-    if not service and isinstance(runtime_target, dict):
-        service = runtime_target.get("service_name")
-    return str(service or "").strip()
+    return payload_service_name(payload)
 
 
 def _payload_account_scope(payload: dict[str, Any]) -> str:
-    for key in ("account_scope", "account_group", "account_region"):
-        value = payload.get(key)
-        if value:
-            return str(value).strip()
-    return ""
+    return payload_account_scope(payload)
 
 
 def _payload_matches(
@@ -577,9 +455,7 @@ def _is_accepted_report(payload: dict[str, Any]) -> tuple[bool, str]:
 
 
 def _report_execution_status(payload: dict[str, Any]) -> str:
-    summary = payload.get("summary")
-    nested_status = summary.get("execution_status") if isinstance(summary, dict) else None
-    return str(payload.get("execution_status") or nested_status or "").strip()
+    return report_execution_status(payload)
 
 
 def _market_closed_by_calendar(payload: dict[str, Any]) -> bool:
@@ -698,31 +574,16 @@ def _is_quiet_report(payload: dict[str, Any], *, now: dt.datetime | None = None)
 
 
 def _telegram_secret_project() -> str | None:
-    return (
-        os.environ.get("RUNTIME_HEARTBEAT_GCP_PROJECT_ID")
-        or os.environ.get("RUNTIME_GUARD_GCP_PROJECT_ID")
-        or os.environ.get("GCP_PROJECT_ID")
-        or os.environ.get("GOOGLE_CLOUD_PROJECT")
-    )
+    return telegram_secret_project()
 
 
 def _load_telegram_token_from_secret() -> str:
     secret_name = (os.environ.get("TELEGRAM_TOKEN_SECRET_NAME") or "").strip()
-    if not secret_name:
-        return ""
-    command = ["gcloud", "secrets", "versions", "access", "latest", "--secret", secret_name]
-    project = _telegram_secret_project()
-    if project:
-        command.extend(["--project", project])
-    result = _run_gcloud(command)
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "").strip()
-        print(
-            f"Unable to read Telegram token from Secret Manager: {detail or 'gcloud failed'}",
-            file=sys.stderr,
-        )
-        return ""
-    return result.stdout.strip()
+    return load_telegram_token_from_secret(
+        secret_name,
+        env=os.environ,
+        runner=_run_gcloud,
+    ) or ""
 
 
 def _telegram_token() -> str:
@@ -731,32 +592,18 @@ def _telegram_token() -> str:
         return direct_token
     return _load_telegram_token_from_secret()
 
+
 def _send_telegram(message: str) -> bool:
-    targets: list[tuple[str, str]] = []
     token = _telegram_token()
-    for chat_id in _split_values(os.environ.get("GLOBAL_TELEGRAM_CHAT_ID")):
-        if token:
-            targets.append((token, chat_id))
-    unique_targets = list(dict.fromkeys(targets))
-    if not unique_targets:
-        print("No Telegram token/chat configured; unable to send heartbeat alert.", file=sys.stderr)
-        return False
-    base_url = "https://api.telegram.org"
-    ok = True
-    for token_value, chat_id in unique_targets:
-        body = urllib.parse.urlencode({"chat_id": chat_id, "text": message}).encode()
-        request = urllib.request.Request(
-            f"{base_url.rstrip('/')}/bot{token_value}/sendMessage",
-            data=body,
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=15) as response:
-                ok = ok and response.status < 400
-        except Exception as exc:  # noqa: BLE001
-            ok = False
-            print(f"Telegram send failed: {type(exc).__name__}", file=sys.stderr)
-    return ok
+    environment = os.environ if not token else {**os.environ, "TELEGRAM_TOKEN": token}
+    return send_telegram(
+        message,
+        env=environment,
+        urlopen=urllib.request.urlopen,
+        token_loader=lambda _secret_name: token,
+    )
+
+
 
 
 def _deliver_alert(message: str, *, kind: str, now: dt.datetime, affected_keys=None) -> bool:
@@ -815,7 +662,12 @@ def main(now: dt.datetime | None = None) -> int:
         or os.environ.get("GOOGLE_CLOUD_PROJECT")
     )
     name = os.environ.get("RUNTIME_HEARTBEAT_NAME") or os.environ.get("GITHUB_REPOSITORY") or "runtime"
-    if not _runtime_target_enabled():
+    raw_target_enabled = (os.environ.get("RUNTIME_TARGET_ENABLED") or "").strip()
+    explicit_disabled = bool(raw_target_enabled) and not _enabled_value(raw_target_enabled, default=True)
+    if explicit_disabled or (
+        not _runtime_target_enabled()
+        and not runtime_target_configuration_has_enabled_targets(os.environ)
+    ):
         print(f"Execution report heartbeat skipped for {name}: runtime target is disabled")
         return 0
     if (
