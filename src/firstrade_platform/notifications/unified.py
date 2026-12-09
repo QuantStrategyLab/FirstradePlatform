@@ -22,6 +22,9 @@ from firstrade_platform.notifications.digest_snapshot.unified_contract import (
     sgt_business_window, unified_notification_enabled,
 )
 from firstrade_platform.application.account_facts_readonly import AccountFactsUnavailable, _decimal_text
+from quant_platform_kit.notifications.ordered_store import (
+    independent_sender_receipt as _qpk_independent_sender_receipt,
+)
 
 FLAG = "FIRSTRADE_UNIFIED_NOTIFICATION_ENABLED"
 TARGET_KEYS = ("platform_id", "strategy_profile", "service_name", "account_scope",
@@ -452,18 +455,16 @@ def _reserve(event, binding, *, now, store, state=None, recovered=False, severit
 
 def _independent_sender_receipt(receipt, decision, event, *, related_ids=()):
     """Keep opaque provider IDs; local reservation/event IDs are not receipts."""
-    if not isinstance(receipt, str) or not receipt.strip():
-        return None
-    normalized = receipt.strip().casefold()
-    namespaces = normalized.replace("/", ":").split(":")
-    if any(part.strip().replace("_", "-") == "transport-ack" for part in namespaces):
-        return None
     local_ids = (decision.incident_key, decision.transition_key,
                  event.to_candidate()["dedupe_key"], event.order_execution_digest, *related_ids)
+    candidate = _qpk_independent_sender_receipt(receipt, rejected_ids=local_ids)
+    if candidate is None:
+        return None
+    normalized = candidate.casefold()
     # Substring comparison also rejects namespaced IDs and marker object URIs.
     if any(value and value.casefold() in normalized for value in local_ids):
         return None
-    return receipt
+    return candidate
 
 
 def _record_ack(tracker, decision, outcome, *, event, related_ids=()):

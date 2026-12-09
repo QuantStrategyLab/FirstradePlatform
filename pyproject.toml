@@ -17,7 +17,7 @@ dependencies = [
     "pandas_market_calendars",
     "pytz",
     "requests",
-    "quant-platform-kit @ git+https://github.com/QuantStrategyLab/QuantPlatformKit.git@498a2517c6feff06a63a3604b2d8c181bf4dc50b",
+    "quant-platform-kit @ git+https://github.com/QuantStrategyLab/QuantPlatformKit.git@0a5a47d1d746e4018f0c313f64459a22357ee26a",
     "us-equity-strategies @ git+https://github.com/QuantStrategyLab/UsEquityStrategies.git@c31f28484b8489a1ecda8e595a6d2afd3bce8185",
 ]
 license = "MIT"
@@ -86,5 +86,5 @@ include_namespace_packages = true
 
 [tool.uv]
 override-dependencies = [
-  "quant-platform-kit @ git+https://github.com/QuantStrategyLab/QuantPlatformKit.git@498a2517c6feff06a63a3604b2d8c181bf4dc50b",
+  "quant-platform-kit @ git+https://github.com/QuantStrategyLab/QuantPlatformKit.git@0a5a47d1d746e4018f0c313f64459a22357ee26a",
 ]
