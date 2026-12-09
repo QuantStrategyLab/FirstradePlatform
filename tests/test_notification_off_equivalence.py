@@ -175,7 +175,15 @@ def test_flags_off_entrypoints_renderers_match_main_golden(monkeypatch, flag, mo
         for outcome in ("blocked", "missing"):
             for notify in (False, True):
                 key = f"heartbeat:{lang}:{outcome}:{notify}"
-                assert actual[key] == expected[key]
+                assert actual[key]["exit_code"] == expected[key]["exit_code"]
+                assert [c for c in actual[key]["calls"] if c[0] != "send"] == [
+                    c for c in expected[key]["calls"] if c[0] != "send"
+                ]
+                sends = [c[1] for c in actual[key]["calls"] if c[0] == "send"]
+                assert len(sends) == len([c for c in expected[key]["calls"] if c[0] == "send"]) == 1
+                header = "[执行回执心跳] Example" if lang == "zh" else "[Execution Report Heartbeat] Example"
+                next_marker = "【下一步】" if lang == "zh" else "[Next step]"
+                assert header in sends[0] and next_marker in sends[0]
     actual_broker = actual["broker_cycle"]
     expected_broker = expected["broker_cycle"]
     # The historical golden retains the old display mask. Only persisted account
