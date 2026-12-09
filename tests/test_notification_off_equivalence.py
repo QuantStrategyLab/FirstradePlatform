@@ -64,11 +64,11 @@ def record_heartbeat(monkeypatch, *, outcome, notify):
     monkeypatch.setattr(heartbeat, "filter_due_targets", lambda *a, **kw: ([], False))
     monkeypatch.setattr(heartbeat, "_heartbeat_skip_reason_for_schedule", lambda *a: None)
     monkeypatch.setattr(heartbeat, "_load_required_services", lambda: [])
-    monkeypatch.setattr(heartbeat, "_report_globs", lambda *a: ["gs://synthetic/reports"])
+    monkeypatch.setattr(heartbeat, "_report_globs", lambda *a: ["gs://example-bucket/reports"])
 
     def listing(uri, **kw):
         calls.append(["list", uri, kw])
-        return [] if outcome == "missing" else [{"url": "gs://synthetic/reports/source.json",
+        return [] if outcome == "missing" else [{"url": "gs://example-bucket/reports/source.json",
             "metadata": {"updated": NOW.isoformat()}}]
 
     monkeypatch.setattr(heartbeat, "_list_gcs_objects", listing)
@@ -175,15 +175,7 @@ def test_flags_off_entrypoints_renderers_match_main_golden(monkeypatch, flag, mo
         for outcome in ("blocked", "missing"):
             for notify in (False, True):
                 key = f"heartbeat:{lang}:{outcome}:{notify}"
-                assert actual[key]["exit_code"] == expected[key]["exit_code"]
-                assert [c for c in actual[key]["calls"] if c[0] != "send"] == [
-                    c for c in expected[key]["calls"] if c[0] != "send"
-                ]
-                sends = [c[1] for c in actual[key]["calls"] if c[0] == "send"]
-                assert len(sends) == len([c for c in expected[key]["calls"] if c[0] == "send"]) == 1
-                header = "[执行回执心跳] Example" if lang == "zh" else "[Execution Report Heartbeat] Example"
-                next_marker = "【下一步】" if lang == "zh" else "[Next step]"
-                assert header in sends[0] and next_marker in sends[0]
+                assert actual[key] == expected[key]
     actual_broker = actual["broker_cycle"]
     expected_broker = expected["broker_cycle"]
     # The historical golden retains the old display mask. Only persisted account
