@@ -101,12 +101,51 @@ def test_heartbeat_skips_when_runtime_target_is_disabled(monkeypatch, capsys):
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("GCS should not be queried")),
     )
 
-    result = heartbeat.main(now=dt.datetime(2026, 6, 20, 23, 10, tzinfo=dt.timezone.utc))
+    result = heartbeat.main(now=dt.datetime(2026, 6, 19, 23, 10, tzinfo=dt.timezone.utc))
 
     assert result == 0
     output = capsys.readouterr().out
     assert "Execution report heartbeat skipped for Firstrade disabled runtime" in output
     assert "runtime target is disabled" in output
+
+
+def test_heartbeat_checks_enabled_targets_when_target_enabled_env_is_blank(monkeypatch):
+    monkeypatch.setenv("RUNTIME_HEARTBEAT_NAME", "Firstrade multi-service")
+    monkeypatch.setenv("RUNTIME_TARGET_ENABLED", "")
+    monkeypatch.setenv("RUNTIME_TARGET_JSON", '{"runtime_target_enabled":false}')
+    monkeypatch.setenv("EXECUTION_REPORT_GCS_URI", "gs://example-reports/runs")
+    monkeypatch.setenv("RUNTIME_HEARTBEAT_SCHEDULER_AWARE", "false")
+    monkeypatch.setenv("RUNTIME_HEARTBEAT_MARKET_AWARE", "false")
+    monkeypatch.setenv(
+        "CLOUD_RUN_SERVICE_TARGETS_JSON",
+        json.dumps(
+            {
+                "targets": [
+                    {
+                        "service": "firstrade-enabled-service",
+                        "RUNTIME_TARGET_ENABLED": "true",
+                        "runtime_target": {
+                            "platform_id": "firstrade",
+                            "service_name": "firstrade-enabled-service",
+                            "runtime_target_enabled": True,
+                            "scheduler": {
+                                "main_time": "45 15 * * 1-5",
+                                "timezone": "UTC",
+                            },
+                        },
+                    }
+                ]
+            }
+        ),
+    )
+    queried: list[str] = []
+    monkeypatch.setattr(heartbeat, "_list_gcs_objects", lambda g, **_kw: queried.append(g) or [])
+    monkeypatch.setattr(heartbeat, "_send_telegram", lambda *_a, **_kw: True)
+
+    result = heartbeat.main(now=dt.datetime(2026, 6, 19, 23, 10, tzinfo=dt.timezone.utc))
+
+    assert result == 1
+    assert queried
 
 
 def test_heartbeat_skips_when_runtime_target_json_is_disabled(monkeypatch, capsys):
@@ -119,7 +158,7 @@ def test_heartbeat_skips_when_runtime_target_json_is_disabled(monkeypatch, capsy
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("GCS should not be queried")),
     )
 
-    result = heartbeat.main(now=dt.datetime(2026, 6, 20, 23, 10, tzinfo=dt.timezone.utc))
+    result = heartbeat.main(now=dt.datetime(2026, 6, 19, 23, 10, tzinfo=dt.timezone.utc))
 
     assert result == 0
     output = capsys.readouterr().out
@@ -204,7 +243,7 @@ def test_heartbeat_skips_outside_runtime_target_scheduler_day(monkeypatch, capsy
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("GCS should not be queried")),
     )
 
-    result = heartbeat.main(now=dt.datetime(2026, 6, 20, 23, 10, tzinfo=dt.timezone.utc))
+    result = heartbeat.main(now=dt.datetime(2026, 6, 19, 23, 10, tzinfo=dt.timezone.utc))
 
     assert result == 0
     output = capsys.readouterr().out
