@@ -260,21 +260,21 @@
       "calls": [
         [
           "list",
-          "gs://synthetic/reports",
+          "gs://example-bucket/reports",
           {
             "project": null
           }
         ],
         [
           "read",
-          "gs://synthetic/reports/source.json",
+          "gs://example-bucket/reports/source.json",
           {
             "project": null
           }
         ],
         [
           "send",
-          "[执行回执心跳] Example\n检查范围：过去 36 小时\n问题：\n- 最近 1 份执行回执均不符合要求\n- 最近 1 份执行回执均不符合要求\n最近检查的回执（原文）：\n- 2026-10-16T23:00:00+00:00 gs://synthetic/reports/source.json rejected inner execution status\n技术详情（原文）：\nsynthetic-service: rejected inner execution status"
+          "[执行回执心跳] Example\n【结果】\n需核对；告警不代表订单或成交结果\n【范围】\n检查范围：过去 36 小时\n【证据】\n问题：\n- 最近 1 份执行回执均不符合要求\n- 最近 1 份执行回执均不符合要求\n最近检查的回执（原文）：\n- 2026-10-16T23:00:00+00:00 gs://example-bucket/reports/source.json rejected inner execution status\n排查详情请查看工作流或云端运行日志。\n运行记录：未提供运行链接\n【覆盖】\n范围仅限本次检查；订单：未知；成交：未知\n【下一步】\n核对该次运行、回执和缺失来源；保持现有执行限制。"
         ]
       ]
     },
@@ -283,21 +283,21 @@
       "calls": [
         [
           "list",
-          "gs://synthetic/reports",
+          "gs://example-bucket/reports",
           {
             "project": null
           }
         ],
         [
           "read",
-          "gs://synthetic/reports/source.json",
+          "gs://example-bucket/reports/source.json",
           {
             "project": null
           }
         ],
         [
           "send",
-          "[执行回执心跳] Example\n检查范围：过去 36 小时\n问题：\n- 最近 1 份执行回执均不符合要求\n- 最近 1 份执行回执均不符合要求\n最近检查的回执（原文）：\n- 2026-10-16T23:00:00+00:00 gs://synthetic/reports/source.json rejected inner execution status\n技术详情（原文）：\nsynthetic-service: rejected inner execution status"
+          "[执行回执心跳] Example\n【结果】\n需核对；告警不代表订单或成交结果\n【范围】\n检查范围：过去 36 小时\n【证据】\n问题：\n- 最近 1 份执行回执均不符合要求\n- 最近 1 份执行回执均不符合要求\n最近检查的回执（原文）：\n- 2026-10-16T23:00:00+00:00 gs://example-bucket/reports/source.json rejected inner execution status\n排查详情请查看工作流或云端运行日志。\n运行记录：未提供运行链接\n【覆盖】\n范围仅限本次检查；订单：未知；成交：未知\n【下一步】\n核对该次运行、回执和缺失来源；保持现有执行限制。"
         ]
       ]
     },
@@ -306,14 +306,14 @@
       "calls": [
         [
           "list",
-          "gs://synthetic/reports",
+          "gs://example-bucket/reports",
           {
             "project": null
           }
         ],
         [
           "send",
-          "[执行回执心跳] Example\n检查范围：过去 36 小时\n问题：\n- 过去 36 小时内没有新的执行回执"
+          "[执行回执心跳] Example\n【结果】\n需核对；告警不代表订单或成交结果\n【范围】\n检查范围：过去 36 小时\n【证据】\n问题：\n- 过去 36 小时内没有新的执行回执\n运行记录：未提供运行链接\n【覆盖】\n范围仅限本次检查；订单：未知；成交：未知\n【下一步】\n核对该次运行、回执和缺失来源；保持现有执行限制。"
         ]
       ]
     },
@@ -322,14 +322,14 @@
       "calls": [
         [
           "list",
-          "gs://synthetic/reports",
+          "gs://example-bucket/reports",
           {
             "project": null
           }
         ],
         [
           "send",
-          "[执行回执心跳] Example\n检查范围：过去 36 小时\n问题：\n- 过去 36 小时内没有新的执行回执"
+          "[执行回执心跳] Example\n【结果】\n需核对；告警不代表订单或成交结果\n【范围】\n检查范围：过去 36 小时\n【证据】\n问题：\n- 过去 36 小时内没有新的执行回执\n运行记录：未提供运行链接\n【覆盖】\n范围仅限本次检查；订单：未知；成交：未知\n【下一步】\n核对该次运行、回执和缺失来源；保持现有执行限制。"
         ]
       ]
     },
@@ -599,21 +599,21 @@
       "calls": [
         [
           "list",
-          "gs://synthetic/reports",
+          "gs://example-bucket/reports",
           {
             "project": null
           }
         ],
         [
           "read",
-          "gs://synthetic/reports/source.json",
+          "gs://example-bucket/reports/source.json",
           {
             "project": null
           }
         ],
         [
           "send",
-          "[Execution Report Heartbeat] Example\nLookback: 36 hours\nIssues:\n- None of the most recent 1 execution reports was acceptable\n- None of the most recent 1 execution reports was acceptable\nRecent reports (original):\n- 2026-10-16T23:00:00+00:00 gs://synthetic/reports/source.json rejected inner execution status\nTechnical details (original):\nsynthetic-service: rejected inner execution status"
+          "[Execution Report Heartbeat] Example\n[Result]\nNeeds review; an alert does not establish order or fill outcomes\n[Scope]\nLookback: 36 hours\n[Evidence]\nIssues:\n- None of the most recent 1 execution reports was acceptable\n- None of the most recent 1 execution reports was acceptable\nRecent reports (original):\n- 2026-10-16T23:00:00+00:00 gs://example-bucket/reports/source.json rejected inner execution status\nSee the workflow or cloud runtime logs for diagnostic details.\nRun record: run link not provided\n[Coverage]\nThis check only; orders: unknown; fills: unknown\n[Next step]\nReview the source run, receipt and missing sources; retain existing execution restrictions."
         ]
       ]
     },
@@ -622,21 +622,21 @@
       "calls": [
         [
           "list",
-          "gs://synthetic/reports",
+          "gs://example-bucket/reports",
           {
             "project": null
           }
         ],
         [
           "read",
-          "gs://synthetic/reports/source.json",
+          "gs://example-bucket/reports/source.json",
           {
             "project": null
           }
         ],
         [
           "send",
-          "[Execution Report Heartbeat] Example\nLookback: 36 hours\nIssues:\n- None of the most recent 1 execution reports was acceptable\n- None of the most recent 1 execution reports was acceptable\nRecent reports (original):\n- 2026-10-16T23:00:00+00:00 gs://synthetic/reports/source.json rejected inner execution status\nTechnical details (original):\nsynthetic-service: rejected inner execution status"
+          "[Execution Report Heartbeat] Example\n[Result]\nNeeds review; an alert does not establish order or fill outcomes\n[Scope]\nLookback: 36 hours\n[Evidence]\nIssues:\n- None of the most recent 1 execution reports was acceptable\n- None of the most recent 1 execution reports was acceptable\nRecent reports (original):\n- 2026-10-16T23:00:00+00:00 gs://example-bucket/reports/source.json rejected inner execution status\nSee the workflow or cloud runtime logs for diagnostic details.\nRun record: run link not provided\n[Coverage]\nThis check only; orders: unknown; fills: unknown\n[Next step]\nReview the source run, receipt and missing sources; retain existing execution restrictions."
         ]
       ]
     },
@@ -645,14 +645,14 @@
       "calls": [
         [
           "list",
-          "gs://synthetic/reports",
+          "gs://example-bucket/reports",
           {
             "project": null
           }
         ],
         [
           "send",
-          "[Execution Report Heartbeat] Example\nLookback: 36 hours\nIssues:\n- No new execution report in the last 36 hours"
+          "[Execution Report Heartbeat] Example\n[Result]\nNeeds review; an alert does not establish order or fill outcomes\n[Scope]\nLookback: 36 hours\n[Evidence]\nIssues:\n- No new execution report in the last 36 hours\nRun record: run link not provided\n[Coverage]\nThis check only; orders: unknown; fills: unknown\n[Next step]\nReview the source run, receipt and missing sources; retain existing execution restrictions."
         ]
       ]
     },
@@ -661,14 +661,14 @@
       "calls": [
         [
           "list",
-          "gs://synthetic/reports",
+          "gs://example-bucket/reports",
           {
             "project": null
           }
         ],
         [
           "send",
-          "[Execution Report Heartbeat] Example\nLookback: 36 hours\nIssues:\n- No new execution report in the last 36 hours"
+          "[Execution Report Heartbeat] Example\n[Result]\nNeeds review; an alert does not establish order or fill outcomes\n[Scope]\nLookback: 36 hours\n[Evidence]\nIssues:\n- No new execution report in the last 36 hours\nRun record: run link not provided\n[Coverage]\nThis check only; orders: unknown; fills: unknown\n[Next step]\nReview the source run, receipt and missing sources; retain existing execution restrictions."
         ]
       ]
     },
@@ -1662,21 +1662,21 @@
       "calls": [
         [
           "list",
-          "gs://synthetic/reports",
+          "gs://example-bucket/reports",
           {
             "project": null
           }
         ],
         [
           "read",
-          "gs://synthetic/reports/source.json",
+          "gs://example-bucket/reports/source.json",
           {
             "project": null
           }
         ],
         [
           "send",
-          "[执行回执心跳] Example\n检查范围：过去 36 小时\n问题：\n- 最近 1 份执行回执均不符合要求\n- 最近 1 份执行回执均不符合要求\n最近检查的回执（原文）：\n- 2026-10-16T23:00:00+00:00 gs://synthetic/reports/source.json rejected inner execution status\n技术详情（原文）：\nsynthetic-service: rejected inner execution status"
+          "[执行回执心跳] Example\n【结果】\n需核对；告警不代表订单或成交结果\n【范围】\n检查范围：过去 36 小时\n【证据】\n问题：\n- 最近 1 份执行回执均不符合要求\n- 最近 1 份执行回执均不符合要求\n最近检查的回执（原文）：\n- 2026-10-16T23:00:00+00:00 gs://example-bucket/reports/source.json rejected inner execution status\n排查详情请查看工作流或云端运行日志。\n运行记录：未提供运行链接\n【覆盖】\n范围仅限本次检查；订单：未知；成交：未知\n【下一步】\n核对该次运行、回执和缺失来源；保持现有执行限制。"
         ]
       ]
     },
@@ -1685,21 +1685,21 @@
       "calls": [
         [
           "list",
-          "gs://synthetic/reports",
+          "gs://example-bucket/reports",
           {
             "project": null
           }
         ],
         [
           "read",
-          "gs://synthetic/reports/source.json",
+          "gs://example-bucket/reports/source.json",
           {
             "project": null
           }
         ],
         [
           "send",
-          "[执行回执心跳] Example\n检查范围：过去 36 小时\n问题：\n- 最近 1 份执行回执均不符合要求\n- 最近 1 份执行回执均不符合要求\n最近检查的回执（原文）：\n- 2026-10-16T23:00:00+00:00 gs://synthetic/reports/source.json rejected inner execution status\n技术详情（原文）：\nsynthetic-service: rejected inner execution status"
+          "[执行回执心跳] Example\n【结果】\n需核对；告警不代表订单或成交结果\n【范围】\n检查范围：过去 36 小时\n【证据】\n问题：\n- 最近 1 份执行回执均不符合要求\n- 最近 1 份执行回执均不符合要求\n最近检查的回执（原文）：\n- 2026-10-16T23:00:00+00:00 gs://example-bucket/reports/source.json rejected inner execution status\n排查详情请查看工作流或云端运行日志。\n运行记录：未提供运行链接\n【覆盖】\n范围仅限本次检查；订单：未知；成交：未知\n【下一步】\n核对该次运行、回执和缺失来源；保持现有执行限制。"
         ]
       ]
     },
@@ -1708,14 +1708,14 @@
       "calls": [
         [
           "list",
-          "gs://synthetic/reports",
+          "gs://example-bucket/reports",
           {
             "project": null
           }
         ],
         [
           "send",
-          "[执行回执心跳] Example\n检查范围：过去 36 小时\n问题：\n- 过去 36 小时内没有新的执行回执"
+          "[执行回执心跳] Example\n【结果】\n需核对；告警不代表订单或成交结果\n【范围】\n检查范围：过去 36 小时\n【证据】\n问题：\n- 过去 36 小时内没有新的执行回执\n运行记录：未提供运行链接\n【覆盖】\n范围仅限本次检查；订单：未知；成交：未知\n【下一步】\n核对该次运行、回执和缺失来源；保持现有执行限制。"
         ]
       ]
     },
@@ -1724,14 +1724,14 @@
       "calls": [
         [
           "list",
-          "gs://synthetic/reports",
+          "gs://example-bucket/reports",
           {
             "project": null
           }
         ],
         [
           "send",
-          "[执行回执心跳] Example\n检查范围：过去 36 小时\n问题：\n- 过去 36 小时内没有新的执行回执"
+          "[执行回执心跳] Example\n【结果】\n需核对；告警不代表订单或成交结果\n【范围】\n检查范围：过去 36 小时\n【证据】\n问题：\n- 过去 36 小时内没有新的执行回执\n运行记录：未提供运行链接\n【覆盖】\n范围仅限本次检查；订单：未知；成交：未知\n【下一步】\n核对该次运行、回执和缺失来源；保持现有执行限制。"
         ]
       ]
     },
@@ -2022,21 +2022,21 @@
       "calls": [
         [
           "list",
-          "gs://synthetic/reports",
+          "gs://example-bucket/reports",
           {
             "project": null
           }
         ],
         [
           "read",
-          "gs://synthetic/reports/source.json",
+          "gs://example-bucket/reports/source.json",
           {
             "project": null
           }
         ],
         [
           "send",
-          "[Execution Report Heartbeat] Example\nLookback: 36 hours\nIssues:\n- None of the most recent 1 execution reports was acceptable\n- None of the most recent 1 execution reports was acceptable\nRecent reports (original):\n- 2026-10-16T23:00:00+00:00 gs://synthetic/reports/source.json rejected inner execution status\nTechnical details (original):\nsynthetic-service: rejected inner execution status"
+          "[Execution Report Heartbeat] Example\n[Result]\nNeeds review; an alert does not establish order or fill outcomes\n[Scope]\nLookback: 36 hours\n[Evidence]\nIssues:\n- None of the most recent 1 execution reports was acceptable\n- None of the most recent 1 execution reports was acceptable\nRecent reports (original):\n- 2026-10-16T23:00:00+00:00 gs://example-bucket/reports/source.json rejected inner execution status\nSee the workflow or cloud runtime logs for diagnostic details.\nRun record: run link not provided\n[Coverage]\nThis check only; orders: unknown; fills: unknown\n[Next step]\nReview the source run, receipt and missing sources; retain existing execution restrictions."
         ]
       ]
     },
@@ -2045,21 +2045,21 @@
       "calls": [
         [
           "list",
-          "gs://synthetic/reports",
+          "gs://example-bucket/reports",
           {
             "project": null
           }
         ],
         [
           "read",
-          "gs://synthetic/reports/source.json",
+          "gs://example-bucket/reports/source.json",
           {
             "project": null
           }
         ],
         [
           "send",
-          "[Execution Report Heartbeat] Example\nLookback: 36 hours\nIssues:\n- None of the most recent 1 execution reports was acceptable\n- None of the most recent 1 execution reports was acceptable\nRecent reports (original):\n- 2026-10-16T23:00:00+00:00 gs://synthetic/reports/source.json rejected inner execution status\nTechnical details (original):\nsynthetic-service: rejected inner execution status"
+          "[Execution Report Heartbeat] Example\n[Result]\nNeeds review; an alert does not establish order or fill outcomes\n[Scope]\nLookback: 36 hours\n[Evidence]\nIssues:\n- None of the most recent 1 execution reports was acceptable\n- None of the most recent 1 execution reports was acceptable\nRecent reports (original):\n- 2026-10-16T23:00:00+00:00 gs://example-bucket/reports/source.json rejected inner execution status\nSee the workflow or cloud runtime logs for diagnostic details.\nRun record: run link not provided\n[Coverage]\nThis check only; orders: unknown; fills: unknown\n[Next step]\nReview the source run, receipt and missing sources; retain existing execution restrictions."
         ]
       ]
     },
@@ -2068,14 +2068,14 @@
       "calls": [
         [
           "list",
-          "gs://synthetic/reports",
+          "gs://example-bucket/reports",
           {
             "project": null
           }
         ],
         [
           "send",
-          "[Execution Report Heartbeat] Example\nLookback: 36 hours\nIssues:\n- No new execution report in the last 36 hours"
+          "[Execution Report Heartbeat] Example\n[Result]\nNeeds review; an alert does not establish order or fill outcomes\n[Scope]\nLookback: 36 hours\n[Evidence]\nIssues:\n- No new execution report in the last 36 hours\nRun record: run link not provided\n[Coverage]\nThis check only; orders: unknown; fills: unknown\n[Next step]\nReview the source run, receipt and missing sources; retain existing execution restrictions."
         ]
       ]
     },
@@ -2084,14 +2084,14 @@
       "calls": [
         [
           "list",
-          "gs://synthetic/reports",
+          "gs://example-bucket/reports",
           {
             "project": null
           }
         ],
         [
           "send",
-          "[Execution Report Heartbeat] Example\nLookback: 36 hours\nIssues:\n- No new execution report in the last 36 hours"
+          "[Execution Report Heartbeat] Example\n[Result]\nNeeds review; an alert does not establish order or fill outcomes\n[Scope]\nLookback: 36 hours\n[Evidence]\nIssues:\n- No new execution report in the last 36 hours\nRun record: run link not provided\n[Coverage]\nThis check only; orders: unknown; fills: unknown\n[Next step]\nReview the source run, receipt and missing sources; retain existing execution restrictions."
         ]
       ]
     },

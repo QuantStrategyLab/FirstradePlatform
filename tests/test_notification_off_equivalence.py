@@ -64,11 +64,11 @@ def record_heartbeat(monkeypatch, *, outcome, notify):
     monkeypatch.setattr(heartbeat, "filter_due_targets", lambda *a, **kw: ([], False))
     monkeypatch.setattr(heartbeat, "_heartbeat_skip_reason_for_schedule", lambda *a: None)
     monkeypatch.setattr(heartbeat, "_load_required_services", lambda: [])
-    monkeypatch.setattr(heartbeat, "_report_globs", lambda *a: ["gs://synthetic/reports"])
+    monkeypatch.setattr(heartbeat, "_report_globs", lambda *a: ["gs://example-bucket/reports"])
 
     def listing(uri, **kw):
         calls.append(["list", uri, kw])
-        return [] if outcome == "missing" else [{"url": "gs://synthetic/reports/source.json",
+        return [] if outcome == "missing" else [{"url": "gs://example-bucket/reports/source.json",
             "metadata": {"updated": NOW.isoformat()}}]
 
     monkeypatch.setattr(heartbeat, "_list_gcs_objects", listing)

@@ -170,7 +170,8 @@ def test_conflicting_latest_identity_cannot_be_hidden_by_old_healthy(monkeypatch
     monkeypatch.setattr(heartbeat, '_cat_gcs_json', read)
     assert heartbeat.main(NOW) == 1
     assert len(sent) == 1
-    assert 'conflicting report identity' in sent[0]
+    assert 'account_scope=wrong-scope' in sent[0]
+    assert heartbeat._notice('status_normal') not in sent[0]
 
 
 @pytest.mark.parametrize('value', [True, 1, 'bad'])
@@ -325,7 +326,7 @@ def test_confirmed_manual_opt_in_does_not_send_healthy_heartbeat(monkeypatch):
 
 
 @pytest.mark.parametrize('due_at', [None, NOW - dt.timedelta(hours=2), NOW - dt.timedelta(minutes=30)])
-def test_reuploaded_old_payload_is_visible_only_against_existing_precise_due(monkeypatch, due_at):
+def test_reuploaded_old_payload_is_visible_only_against_existing_precise_due(monkeypatch, capsys, due_at):
     sent = mock_heartbeat(monkeypatch, report())
     target = {'service': TARGET.service, 'strategy_profile': TARGET.profile, 'account_scope': TARGET.scope}
     if due_at is not None:
@@ -337,4 +338,5 @@ def test_reuploaded_old_payload_is_visible_only_against_existing_precise_due(mon
     assert bool(sent) is stale
     if stale:
         assert heartbeat._notice('status_normal') not in sent[0]
-        assert 'predates latest due' in sent[0]
+        assert 'predates latest due' in capsys.readouterr().out
+        assert 'gs://' not in sent[0]
