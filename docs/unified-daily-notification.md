@@ -9,13 +9,13 @@ failure produces a separate localized coverage alert without a trade message.
 An accepted order with complete matching evidence is not a confirmed fill;
 missing, contradictory or failed reconciliation evidence stays attention.
 
-Notification-only source snapshot: QPK revision
-`2b04882058666ebc81d1650d93fa2105ec4ba3d8`. The trading dependency remains
-at its separate existing pin in `pyproject.toml` and `uv.lock`.
+Notification contract and routing helpers are re-exported from QuantPlatformKit
+at the revision pinned in `pyproject.toml` and `uv.lock`; the digest archive
+remains local. The trading dependency uses the same pinned QPK revision.
 
-The notification snapshot is isolated from the trading dependency. Existing
-QPK/strategy pins, order execution, funding, risk, account
-enablement and durable report writes are unchanged.
+The notification code shares the trading QPK pin. Existing strategy pins, order
+execution, funding, risk, account enablement and durable report writes are
+unchanged.
 
 Before deploying the policy, validate the exact active target's private archived
 report, candidate store and QRS receiver. Existing cloud monitor wiring uses

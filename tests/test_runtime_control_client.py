@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import urllib.error
 
+import pytest
+
 from firstrade_platform.application import rebalance_service
 from firstrade_platform.application.runtime_control_client import (
     CONTROL_ENDPOINT_ENV,
@@ -12,6 +14,7 @@ from firstrade_platform.application.runtime_control_client import (
     EXPECTED_SCHEMA,
     apply_runtime_control_gate,
     fetch_runtime_control_config,
+    is_explicit_control_plane_pause,
 )
 
 ENDPOINT = "https://console.example/api/internal/runtime-control-config"
@@ -189,6 +192,47 @@ def test_active_live_permits_execution() -> None:
         fetcher=lambda **_kw: active,
     )
     assert dry_run is False
+
+
+@pytest.mark.parametrize(
+    ("role", "mode", "reason"),
+    [
+        ("paused", "paused", "control_plane_paused"),
+        ("snapshot_only", "live", "control_plane_snapshot_only"),
+    ],
+)
+def test_explicit_pause_decision_clamps_dry_run_and_matches_helper(
+    role: str, mode: str, reason: str
+) -> None:
+    decision = fetch_runtime_control_config(
+        platform="firstrade",
+        account="live",
+        env={CONTROL_ENDPOINT_ENV: ENDPOINT, CONTROL_TOKEN_ENV: TOKEN},
+        opener=_FakeOpener(_FakeResp({
+            "ok": True,
+            "schema_version": EXPECTED_SCHEMA,
+            "control": {
+                "found": True,
+                "observation_role": role,
+                "execution_mode": mode,
+                "strategy_profile": "ibit_smart_dca",
+                "trading_enabled": False,
+                "risk_tier": "GROWTH_COMPOUNDING",
+                "revision": 4,
+            },
+        })),
+    )
+    assert decision.ok is True and decision.trading_enabled is False
+    assert decision.reason == reason
+    dry_run, gated = apply_runtime_control_gate(
+        False,
+        platform="firstrade",
+        account="live",
+        fetcher=lambda **_kw: decision,
+    )
+    assert dry_run is True
+    assert gated is decision
+    assert is_explicit_control_plane_pause(gated) is True
 
 
 def test_run_strategy_cycle_clamps_dry_run_when_control_plane_pauses(monkeypatch) -> None:
