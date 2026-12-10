@@ -22,6 +22,7 @@ from firstrade_platform.notifications.digest_snapshot.unified_contract import (
     sgt_business_window, unified_notification_enabled,
 )
 from firstrade_platform.application.account_facts_readonly import AccountFactsUnavailable, _decimal_text
+from quant_platform_kit.notifications.archive_backfill import extract_order_execution_digest
 from quant_platform_kit.notifications.ordered_store import (
     independent_sender_receipt as _qpk_independent_sender_receipt,
 )
@@ -567,8 +568,13 @@ def notify_cycle(report, result, *, settings, send, send_failure=None, env=None,
         binding, _ = _binding(env, report)
         store = store or GcsJsonStore()
         orders = result.get("submitted_orders") or []
-        ids = [str(o.get("broker_order_id") or "") for o in orders]
-        digest = order_identity_digest(json.dumps(sorted(ids))) if ids and all(ids) else None
+        # QPK owns the sorted-identity hash. Project each order onto the single
+        # Firstrade identity key so the all-or-none rule stays unchanged.
+        digest = extract_order_execution_digest(
+            {"orders_submitted": [{"broker_order_id": str(o.get("broker_order_id") or "")}
+                                  for o in orders]},
+            order_keys=("orders_submitted",),
+        )
         if kind in {"order_submitted", "fill"} and not digest:
             kind = "order_status_unknown"
         event = _event(report, binding, kind,
