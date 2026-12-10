@@ -337,16 +337,6 @@ class _CompatStream:
         return getattr(self._stream, name)
 
 
-def _format_alert_with_legacy_context_order(*args: Any, **kwargs: Any) -> str:
-    context = kwargs.get("context")
-    if isinstance(context, dict) and "project" in context:
-        kwargs["context"] = {
-            "project": context["project"],
-            **{key: value for key, value in context.items() if key != "project"},
-        }
-    return _SHARED_FORMAT_ALERT(*args, **kwargs)
-
-
 def _options_from_args(args: Any) -> GuardOptions:
     return GuardOptions(
         project=args.project,
@@ -389,7 +379,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "CLOUD_RUN_SERVICE": "",
                     "CLOUD_RUN_SERVICE_TARGETS_JSON": "",
                 }
-    shared.format_operational_alert = _format_alert_with_legacy_context_order
     try:
         return run_runtime_guard(
             PROFILE,
@@ -404,8 +393,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     except GuardConfigurationError as exc:
         raise SystemExit(str(exc)) from exc
-    finally:
-        shared.format_operational_alert = _SHARED_FORMAT_ALERT
 
 
 if __name__ == "__main__":
