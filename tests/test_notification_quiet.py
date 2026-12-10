@@ -340,3 +340,23 @@ def test_reuploaded_old_payload_is_visible_only_against_existing_precise_due(mon
         assert heartbeat._notice('status_normal') not in sent[0]
         assert 'predates latest due' in capsys.readouterr().out
         assert 'gs://' not in sent[0]
+
+
+
+def test_firstrade_notify_cycle_order_digest_parity_and_fail_closed_edges():
+    import json
+    from firstrade_platform.notifications import unified as ft_unified
+    from quant_platform_kit.notifications.archive_backfill import extract_order_execution_digest
+
+    assert extract_order_execution_digest({"orders_submitted": []}, order_keys=("orders_submitted",)) is None
+    assert extract_order_execution_digest(
+        {"orders_submitted": [{"broker_order_id": "ft-1"}, {"broker_order_id": ""}]},
+        order_keys=("orders_submitted",),
+    ) is None
+    expected = ft_unified.order_identity_digest(json.dumps(sorted(["102", "ft-1"])))
+    actual = extract_order_execution_digest(
+        {"orders_submitted": [{"broker_order_id": str(o.get("broker_order_id") or "")}
+                              for o in ({"broker_order_id": "ft-1"}, {"broker_order_id": 102})]},
+        order_keys=("orders_submitted",),
+    )
+    assert actual == expected

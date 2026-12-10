@@ -571,7 +571,7 @@ def notify_cycle(report, result, *, settings, send, send_failure=None, env=None,
         # QPK owns the sorted-identity hash. Project each order onto the single
         # Firstrade identity key so the all-or-none rule stays unchanged.
         digest = extract_order_execution_digest(
-            {"orders_submitted": [{"broker_order_id": o.get("broker_order_id") or ""}
+            {"orders_submitted": [{"broker_order_id": str(o.get("broker_order_id") or "")}
                                   for o in orders]},
             order_keys=("orders_submitted",),
         )
