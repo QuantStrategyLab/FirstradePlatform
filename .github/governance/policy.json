@@ -28,9 +28,23 @@
   "owner_approval_paths": [
     ".github/workflows/",
     ".github/governance/",
-    "src/",
-    "scripts/",
+    ".github/scripts/",
+    "Dockerfile",
     "cloudbuild.yaml",
-    "Dockerfile"
+    "src/firstrade_platform/application/execution_service.py",
+    "src/firstrade_platform/application/rebalance_service.py",
+    "src/firstrade_platform/application/runtime_broker_adapters.py",
+    "src/firstrade_platform/application/paper_execution_admission.py",
+    "src/firstrade_platform/application/paper_execution_command_consumer.py",
+    "src/firstrade_platform/application/runtime_control_client.py",
+    "src/firstrade_platform/application/firstrade_client.py",
+    "src/firstrade_platform/application/session_check_service.py",
+    "src/firstrade_platform/central_halt_guard.py",
+    "src/firstrade_platform/decision_mapper.py",
+    "src/firstrade_platform/runtime_execution_policy.py",
+    "src/firstrade_platform/runtime_config_support.py",
+    "src/firstrade_platform/main.py",
+    "src/firstrade_platform/entrypoints/cloud_run.py",
+    "scripts/build_cloud_run_env_sync_plan.py"
   ]
 }
