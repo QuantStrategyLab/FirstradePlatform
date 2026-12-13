@@ -31,24 +31,6 @@
     ".github/scripts/",
     "Dockerfile",
     "cloudbuild.yaml",
-    "src/firstrade_platform/application/",
-    "src/firstrade_platform/central_halt_guard.py",
-    "src/firstrade_platform/decision_mapper.py",
-    "src/firstrade_platform/runtime_execution_policy.py",
-    "src/firstrade_platform/runtime_config_support.py",
-    "src/firstrade_platform/main.py",
-    "src/firstrade_platform/market_hours.py",
-    "src/firstrade_platform/strategy_loader.py",
-    "src/firstrade_platform/strategy_registry.py",
-    "src/firstrade_platform/strategy_runtime.py",
-    "src/firstrade_platform/entrypoints/",
-    "scripts/build_cloud_run_env_sync_plan.py",
-    "scripts/account_facts_config_sync.py",
-    "scripts/reconcile_cloud_runtime.py",
-    "scripts/release_cached_currency.py",
-    "scripts/firstrade_smoke_check.py",
-    "scripts/inspect_account_history_schema.py",
-    "scripts/archive_account_history_page.py",
-    "scripts/publish_archived_account_history.py"
+    "scripts/release_cached_currency.py"
   ]
 }
