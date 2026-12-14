@@ -29,6 +29,7 @@
     ".github/workflows/",
     ".github/governance/",
     ".github/scripts/",
+    "qsl.toml",
     "Dockerfile",
     "cloudbuild.yaml",
     "scripts/release_cached_currency.py"
