@@ -30,6 +30,7 @@ jobs:
     name: Publish Firstrade target lifecycle
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.metadata_only) }}
     runs-on: ubuntu-latest
+    environment: main-credentials
     timeout-minutes: 15
     permissions:
       contents: read
@@ -225,6 +226,7 @@ jobs:
     name: Inspect Firstrade account-data configuration
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.metadata_only }}
     runs-on: ubuntu-latest
+    environment: main-credentials
     timeout-minutes: 5
     permissions:
       contents: read
