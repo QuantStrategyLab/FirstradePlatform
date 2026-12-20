@@ -45,6 +45,7 @@ jobs:
     name: Collect cached-session balance snapshot
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.snapshot_only }}
     runs-on: ubuntu-latest
+    environment: main-credentials
     timeout-minutes: 7
     permissions:
       contents: read
@@ -75,6 +76,7 @@ jobs:
     if: ${{ !inputs.snapshot_only }}
     name: Check execution report heartbeat
     runs-on: ubuntu-latest
+    environment: main-credentials
     timeout-minutes: 15
     permissions:
       contents: read
@@ -194,6 +196,7 @@ jobs:
     name: Publish a fresh runtime daily projection
     if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.run_attempt == 1 }}
     runs-on: ubuntu-latest
+    environment: main-credentials
     timeout-minutes: 15
     concurrency:
       group: firstrade-runtime-daily-once

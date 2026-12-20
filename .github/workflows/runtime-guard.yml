@@ -49,6 +49,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     name: Check Cloud Run runtime
     runs-on: ubuntu-latest
+    environment: main-credentials
     timeout-minutes: 15
     permissions:
       contents: read
