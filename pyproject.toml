@@ -31,7 +31,7 @@ test = [
     "pytest-cov",
     "ruff",
     "build",
-    "import-linter==2.17",
+    "import-linter==2.18",
 ]
 
 [tool.setuptools]
