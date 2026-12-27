@@ -134,8 +134,11 @@ def emit(env, *, now=None, read=_read, upload=None):
             raise ValueError("candidate_source_absent")
         from quant_platform_kit.common.runtime_heartbeat_policy import filter_due_targets
         schedule = json.loads(schedule_raw)
-        due, evaluated = filter_due_targets([schedule], since=start, now=end - timedelta(microseconds=1),
-            publication_grace=timedelta(0), warning_logger=lambda message: None)
+        if not isinstance(schedule, dict):
+            raise ValueError("candidate_due_source_absent")
+        due, evaluated = filter_due_targets([{**target, **schedule}], since=start,
+            now=end - timedelta(microseconds=1), publication_grace=timedelta(0),
+            warning_logger=lambda message: None)
         if not evaluated or due:
             raise ValueError("candidate_due_source_absent")
         payload = {"schema_version": "qsl.digest_candidates.v1", "runs": [{

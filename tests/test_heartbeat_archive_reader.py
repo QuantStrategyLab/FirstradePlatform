@@ -53,10 +53,37 @@ def test_cross_month_empty_partition_reaches_not_due_check(client, other_month):
 
 
 def test_cross_month_empty_due_window_still_fails_without_writing(client, monkeypatch):
+    trading_day_now = datetime(2026, 12, 2, 1, 35, tzinfo=timezone.utc)
     monkeypatch.setitem(ENV, "DIGEST_NOTIFICATION_SCHEDULE_JSON", json.dumps({"scheduler": {
         "main_time": "45 15 * * *", "timezone": "America/New_York"}}))
     with pytest.raises(ValueError, match="candidate_due_source_absent"):
-        emit()
+        unified.emit_candidates(ENV, now=trading_day_now)
+    assert not any(blob.writes for blob in client.blobs.values())
+
+
+@pytest.mark.parametrize("now,expected_day", [
+    (datetime(2026, 12, 26, 1, 35, tzinfo=timezone.utc), "2026-12-25"),
+    (datetime(2026, 12, 27, 1, 35, tzinfo=timezone.utc), "2026-12-26"),
+])
+def test_market_closed_day_matching_dom_cron_projects_idle(client, monkeypatch, now, expected_day):
+    monkeypatch.setitem(ENV, "DIGEST_NOTIFICATION_SCHEDULE_JSON", json.dumps({"scheduler": {
+        "main_time": "45 15 25-29 * *", "timezone": "America/New_York"}}))
+    result = unified.emit_candidates(ENV, now=now)
+    assert result["uploaded"] is True
+    blob = client.blobs[f"{ENV['DIGEST_CANDIDATES_GCS_URI']}/{PLATFORM}/{expected_day}/synthetic-slot.json"]
+    rows = json.loads(blob.body)["runs"]
+    assert len(rows) == 1
+    assert rows[0]["actually_ran"] is False
+    assert rows[0]["scheduled_idle"] is True
+    assert rows[0]["reason_code"] == "not_due"
+    assert rows[0]["business_day"] == expected_day
+
+
+def test_trading_day_matching_dom_cron_still_fails_when_source_absent(client, monkeypatch):
+    monkeypatch.setitem(ENV, "DIGEST_NOTIFICATION_SCHEDULE_JSON", json.dumps({"scheduler": {
+        "main_time": "45 15 25-29 * *", "timezone": "America/New_York"}}))
+    with pytest.raises(ValueError, match="candidate_due_source_absent"):
+        unified.emit_candidates(ENV, now=datetime(2026, 12, 29, 1, 35, tzinfo=timezone.utc))
     assert not any(blob.writes for blob in client.blobs.values())
 
 
