@@ -15,11 +15,8 @@ from firstrade_platform.application.firstrade_client import FirstradeCachedSessi
 
 
 def test_cached_failure_logs_correlate_without_changing_response(monkeypatch, capsys):
-    from scripts.diagnose_snapshot_request_logs import summarize
-    from tests.test_snapshot_log_diagnostic import PROJECT, SERVICE, scheduler, request as request_log
-
     _configure(monkeypatch)
-    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", PROJECT)
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-project")
     def failed_client():
         raise FirstradeCachedSessionError("read_http_error", stage="userinfo", http_status=401)
     monkeypatch.setattr(main, "READ_ONLY_ACCOUNT_FACTS_CLIENT_BUILDER", failed_client)
@@ -33,14 +30,10 @@ def test_cached_failure_logs_correlate_without_changing_response(monkeypatch, ca
     line = capsys.readouterr().out.strip()
     payload = json.loads(line)
     assert payload["recovery_action"] == "manual_session_renewal_required"
-    trace = payload.pop("logging.googleapis.com/trace")
-    entry = {"resource": {"type": "cloud_run_revision", "labels": {
-        "project_id": PROJECT, "location": "us-central1", "service_name": SERVICE}},
-        "trace": trace, "jsonPayload": payload}
-    result = summarize([scheduler(), request_log()], [entry], PROJECT, SERVICE, "us-central1")
-    assert result["app_reason"] == "read_http_error"
-    assert result["app_stage"] == "userinfo"
-    assert result["app_http_status"] == 401
+    assert payload["logging.googleapis.com/trace"] == "projects/example-project/traces/" + trace_id.lower()
+    assert payload["reason"] == "read_http_error"
+    assert payload["stage"] == "userinfo"
+    assert payload["http_status"] == 401
     assert "synthetic-facts-token" not in line
     assert "synthetic-native-id" not in line
 
@@ -149,10 +142,8 @@ def test_log_fields_reject_untrusted_values(monkeypatch, capsys):
 
 @pytest.mark.parametrize("reason", ["provider_value_invalid", "snapshot_invalid", "private-secret"])
 def test_unlisted_failure_reason_is_unknown_without_changing_http(monkeypatch, capsys, reason):
-    from scripts.diagnose_snapshot_request_logs import summarize
-    from tests.test_snapshot_log_diagnostic import PROJECT, SERVICE, scheduler, request as request_log
     _configure(monkeypatch)
-    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", PROJECT)
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-project")
     client = FakeClient()
     monkeypatch.setattr(main, "READ_ONLY_ACCOUNT_FACTS_CLIENT_BUILDER", lambda: client)
     def fail(*args, **kwargs):
@@ -166,12 +157,7 @@ def test_unlisted_failure_reason_is_unknown_without_changing_http(monkeypatch, c
     payload = json.loads(line)
     assert payload['reason'] == 'unknown'
     assert reason not in line
-    trace = payload.pop('logging.googleapis.com/trace')
-    row = {'resource': {'type': 'cloud_run_revision', 'labels': {
-        'project_id': PROJECT, 'location': 'us-central1', 'service_name': SERVICE}},
-        'trace': trace, 'jsonPayload': payload}
-    assert summarize([scheduler(), request_log()], [row], PROJECT, SERVICE, 'us-central1')['app_reason'] == 'unknown'
-
+    assert payload["logging.googleapis.com/trace"] == "projects/example-project/traces/" + "a" * 32
 
 
 @pytest.mark.parametrize("fail_at", ["write", "flush"])

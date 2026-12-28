@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 import pytest
 
 from firstrade_platform.application.account_facts_readonly import (
     AccountFactsUnavailable,
+    _decimal_text,
     collect_firstrade_account_facts,
 )
 
@@ -514,3 +516,9 @@ def test_conflicting_cash_balance_still_fails_closed():
             expected_account="synthetic-account-a",
             clock=lambda: datetime(2026, 10, 31, 21, tzinfo=timezone.utc),
         )
+
+
+@pytest.mark.parametrize("value", ["1E-1000000", "1E1000000", "NaN", "Infinity", "-Infinity"])
+def test_decimal_exponent_expansion_is_bounded_before_formatting(value):
+    with pytest.raises(AccountFactsUnavailable):
+        _decimal_text(Decimal(value))

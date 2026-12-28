@@ -496,3 +496,40 @@ def test_preserves_exact_cash_and_native_currency_separately(cash_balance):
         "currency": "EUR", "cash_balance": cash_balance, "source_tag": "provider.cash_balance",
     }]
     assert payload["broker_reported_balances"] == [{"currency": "EUR", "net_assets": "1234.50"}]
+
+
+def test_historical_transport_requires_history_only_ack_and_uses_existing_dedicated_token():
+    cfg = load_account_facts_publish_config(config())
+    payload = build_firstrade_account_snapshot(observation(), cfg, account_scope="us")
+    for historical_ack in [True, False]:
+        ack = dict(valid_ack(payload, cfg), historical=True, latest_unchanged=historical_ack)
+        session = FakeSession(FakeResponse(ack))
+        if historical_ack:
+            publish_firstrade_account_snapshot(payload, cfg, session_factory=lambda: session, historical=True)
+        else:
+            with pytest.raises(AccountFactsPublishError, match="sync_ack_invalid"):
+                publish_firstrade_account_snapshot(payload, cfg, session_factory=lambda: session, historical=True)
+        assert len(session.calls) == 1
+        assert session.calls[0][0][0].endswith("/api/account-facts/history/sync")
+        assert session.calls[0][1]["headers"] == {"Authorization": f"Bearer {cfg.sync_token}"}
+        assert session.calls[0][1]["allow_redirects"] is False
+
+
+@pytest.mark.parametrize("code", ["SYNTHETIC_ACCOUNT_MARKER", {"private": "SYNTHETIC_ACCOUNT_MARKER"}])
+def test_rejected_http_error_cannot_echo_private_identity(code, capsys):
+    cfg = load_account_facts_publish_config(config())
+    response = FakeResponse({"error": code})
+    response.status_code = 400
+    with pytest.raises(AccountFactsPublishError, match="sync_rejected"):
+        publish_firstrade_account_snapshot({}, cfg, session_factory=lambda: FakeSession(response), historical=True)
+    log = capsys.readouterr().out
+    assert "SYNTHETIC_ACCOUNT_MARKER" not in log and "status=400" in log
+
+
+def test_known_static_qrs_conflict_remains_diagnosable(capsys):
+    cfg = load_account_facts_publish_config(config())
+    response = FakeResponse({"error": "account_facts_daily_conflict"})
+    response.status_code = 409
+    with pytest.raises(AccountFactsPublishError, match="sync_rejected"):
+        publish_firstrade_account_snapshot({}, cfg, session_factory=lambda: FakeSession(response), historical=True)
+    assert "error=account_facts_daily_conflict" in capsys.readouterr().out

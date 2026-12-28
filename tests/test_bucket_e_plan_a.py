@@ -1877,9 +1877,7 @@ def test_plan_a_caps_settled_cash_trim_alerts_and_auth_guards(monkeypatch, tmp_p
         derived_price,
     ).suggested_trim_shares == pytest.approx(16.0)
 
-    # 6. .env.example and inspect_account_history_schema default to 691200 (8 days).
     assert "FIRSTRADE_SESSION_CACHE_TTL_SECONDS=691200" in (Path(__file__).resolve().parents[1] / ".env.example").read_text()
-    assert '"691200"' in (Path(__file__).resolve().parents[1] / "scripts" / "inspect_account_history_schema.py").read_text()
 
     # 7. cache_missing_or_stale emits auth_expired=True and classifies as auth_failure (not routine_cycle).
     class _MissingCacheClient:

@@ -13,4 +13,4 @@ QuantStrategyLab repositories involve research, automation, strategy artifacts, 
 
 ## Reporting and Enforcement
 
-Report conduct concerns to the maintainer on GitHub: `@Pigbibi`. Maintainers may edit or remove comments, close issues or pull requests, restrict participation, or take other reasonable steps to protect contributors and project integrity.
+Report conduct concerns privately to the repository maintainers. Maintainers may edit or remove comments, close issues or pull requests, restrict participation, or take other reasonable steps to protect contributors and project integrity.
