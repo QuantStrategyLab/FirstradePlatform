@@ -4,11 +4,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_execution_report_heartbeat_has_market_neutral_daily_schedule() -> None:
+def test_execution_report_heartbeat_is_started_by_the_timer_only() -> None:
     workflow = (ROOT / ".github/workflows/execution-report-heartbeat.yml").read_text()
 
-    assert 'cron: "20 22 * * *"' in workflow
-    assert 'cron: "20 22 * * 1-5"' not in workflow
+    assert "\n  schedule:" not in workflow
+    assert "\n      as_schedule:\n" in workflow
     assert "RUNTIME_HEARTBEAT_MARKET_AWARE:" in workflow
     assert "RUNTIME_HEARTBEAT_PUBLICATION_GRACE_MINUTES:" in workflow
     assert "RUNTIME_HEARTBEAT_SCHEDULER_LOCATION:" in workflow
@@ -200,7 +200,6 @@ def test_manual_quiet_control_preserves_existing_alert_and_report_steps() -> Non
     assert "RUNTIME_HEARTBEAT_FAIL_WORKFLOW_ON_ALERT: ${{ inputs.fail_workflow_on_alert || vars.RUNTIME_HEARTBEAT_FAIL_WORKFLOW_ON_ALERT || 'true' }}" in workflow
     assert "uv run --no-sync python scripts/with_heartbeat_digest_binding.py heartbeat" in workflow
     assert "Publish read-only runtime execution evidence" in workflow
-    assert 'cron: "20 22 * * *"' in workflow
 
 
 def test_scheduled_firstrade_candidate_projection_and_quiet_heartbeat_are_paired() -> None:

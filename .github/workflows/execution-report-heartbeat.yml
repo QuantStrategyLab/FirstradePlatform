@@ -3,6 +3,11 @@ name: Execution Report Heartbeat
 on:
   workflow_dispatch:
     inputs:
+      as_schedule:
+        description: "Run as the daily round; set by the timer that starts this workflow at 22:20 UTC."
+        required: false
+        type: boolean
+        default: false
       snapshot_only:
         description: "Collect only the cached-session balance snapshot; skip reports and notifications."
         required: false
@@ -26,8 +31,6 @@ on:
         options:
           - "true"
           - "false"
-  schedule:
-    - cron: "20 22 * * *"
 
 env:
   GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
@@ -194,7 +197,7 @@ jobs:
 
   runtime_daily:
     name: Publish a fresh runtime daily projection
-    if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.run_attempt == 1 }}
+    if: ${{ inputs.as_schedule && github.ref == 'refs/heads/main' && github.run_attempt == 1 }}
     runs-on: ubuntu-latest
     environment: main-credentials
     timeout-minutes: 15
