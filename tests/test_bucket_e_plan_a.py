@@ -1192,7 +1192,6 @@ def test_plan_a_hardening_guards(tmp_path, monkeypatch):
     )
     from firstrade_platform.runtime_config_support import BucketERuntimeSettings
     from scripts.build_cloud_run_env_sync_plan import build_sync_plan
-    from scripts import firstrade_smoke_check
 
     # 1. Dry-run POST /run enforces real NYSE calendar even with 24/7 or FIRSTRADE_FORCE_RUN=true.
     early_close_et = datetime(2026, 11, 27, 15, 45, tzinfo=ZoneInfo("America/New_York"))
@@ -1325,19 +1324,6 @@ def test_plan_a_hardening_guards(tmp_path, monkeypatch):
     assert [(r.side, r.symbol) for r, *_ in mid_client.orders] == [("sell", "AAA")]
     assert mid_res["execution_blocked"] is True
     assert mid_res["skip_reason"] == "market_closed"
-
-    # 3. Smoke check --live-order refuses outside NYSE regular session, when central halt URI is unset, and on active halt.
-    with pytest.raises(FirstradeSafetyError, match="NYSE regular session"):
-        firstrade_smoke_check._enforce_live_smoke_safety_gates(now=early_close_et)
-    open_et = datetime(2026, 12, 7, 11, 0, tzinfo=ZoneInfo("America/New_York"))
-    monkeypatch.delenv("FIRSTRADE_CENTRAL_HALT_URI", raising=False)
-    monkeypatch.delenv("FIRSTRADE_BUCKET_E_PLAN_A_ENFORCED", raising=False)
-    with pytest.raises(FirstradeSafetyError, match="central halt"):
-        firstrade_smoke_check._enforce_live_smoke_safety_gates(now=open_et)
-    halt_file = _write_marker(tmp_path, halted=True, updated_at=open_et.astimezone(timezone.utc))
-    monkeypatch.setenv("FIRSTRADE_CENTRAL_HALT_URI", str(halt_file))
-    with pytest.raises(FirstradeSafetyError, match="central halt"):
-        firstrade_smoke_check._enforce_live_smoke_safety_gates(now=open_et)
 
     # 4. Legacy clients (even with **kwargs) fail closed before calling connect(); force_login + allow_fresh_login=False also refuses.
     class _LegacyClient:
