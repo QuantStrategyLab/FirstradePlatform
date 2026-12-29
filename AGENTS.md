@@ -11,7 +11,7 @@ engineered, so the defaults stay conservative.
 
 ## Stack
 
-Python 3.11, uv with `uv.lock`, pytest, ruff, Docker and Cloud Run. Consumes
+Python 3.11 or newer (3.12 in CI), uv with `uv.lock`, pytest, ruff, Docker and Cloud Run. Consumes
 QuantPlatformKit and UsEquityStrategies at pinned revisions.
 
 ## Layout
@@ -45,7 +45,7 @@ Organization documentation rules run in CI via `QuantStrategyLab/.github/.github
 - Keep working plans, handoffs, and internal audits out of Git; version sanitized research baselines, financial/PIT evidence, and ADRs under approved docs paths; keep runtime records in protected storage.
 
 <!-- repository-files:begin -->
-- Public repositories (with `LICENSE`) include `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, and issue/PR templates (underscored filenames: `pull_request_template.md`); private ones require `SECURITY.md`.
+- Public repositories (with `LICENSE`) include `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, and issue/PR templates (underscored filenames: `PULL_REQUEST_TEMPLATE.md`); private ones require `SECURITY.md`.
 - Public `SECURITY.md` covers disclosure only; never mix private rotation procedures into public files.
 <!-- repository-files:end -->
 

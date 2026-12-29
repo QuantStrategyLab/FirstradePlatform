@@ -13,7 +13,7 @@ FINRA filing PDFs):
 
 ``bump``
     Move ``verified_through`` to the last day of the next month, together with
-    the date pin in the test and the two doc mentions, as in PR #498. Used only
+    the date pins in the test and documentation. Used only
     after ``check`` reported ``unchanged``.
 
 Exit codes of ``check``: 0 unchanged, 2 changed, 1 error.
@@ -53,7 +53,6 @@ SCHEDULE_FILE = REPO_ROOT / "src" / "firstrade_platform" / "application" / "firs
 TEST_FILE = REPO_ROOT / "tests" / "test_statement_reconciliation.py"
 DOC_FILES = (
     REPO_ROOT / "docs" / "statement-reconciliation.md",
-    REPO_ROOT / "docs" / "statement-reconciliation.zh-CN.md",
 )
 
 SEC_INDEX_URL = "https://www.sec.gov/rules-regulations/fee-rate-advisories"

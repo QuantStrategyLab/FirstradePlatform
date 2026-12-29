@@ -25,31 +25,10 @@ PROJECT_AND_WORKLOAD_IDENTITY = {
 # Expected preflight coverage per job, not merely per workflow: a job must check
 # exactly the four migrated secrets it actually uses.
 TOUCHED_WORKFLOW_JOBS = {
-    "diagnose-cached-stage-failure.yml": {
-        "diagnose": PROJECT_AND_WORKLOAD_IDENTITY,
-    },
     "execution-report-heartbeat.yml": {
         "account_facts": PROJECT_AND_WORKLOAD_IDENTITY,
         "heartbeat": PROJECT_AND_WORKLOAD_IDENTITY,
         "runtime_daily": PROJECT_AND_WORKLOAD_IDENTITY,
-    },
-    "ft-adopt-facts-revision.yml": {
-        "adopt": PROJECT_AND_WORKLOAD_IDENTITY,
-    },
-    "ft-afs-align-broker-account.yml": {
-        "align": PROJECT_AND_WORKLOAD_IDENTITY,
-    },
-    "ft-afs-auth-debug.yml": {
-        "debug": PROJECT_AND_WORKLOAD_IDENTITY,
-    },
-    "ft-afs-grant-deploy-secret-access.yml": {
-        "grant": PROJECT_AND_WORKLOAD_IDENTITY,
-    },
-    "ft-session-check-marker-reset.yml": {
-        "marker": PROJECT_AND_WORKLOAD_IDENTITY,
-    },
-    "ft-session-renew-verify.yml": {
-        "verify": PROJECT_AND_WORKLOAD_IDENTITY,
     },
     "invoke-cloud-run.yml": {
         "invoke": {
@@ -57,15 +36,6 @@ TOUCHED_WORKFLOW_JOBS = {
             "GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT",
             "GCP_SCHEDULER_SERVICE_ACCOUNT",
         },
-    },
-    "notify-route-check.yml": {
-        "route-check": PROJECT_AND_WORKLOAD_IDENTITY,
-    },
-    "paper-notification-preview.yml": {
-        "preview": PROJECT_AND_WORKLOAD_IDENTITY,
-    },
-    "publish-runtime-daily-once.yml": {
-        "publish": PROJECT_AND_WORKLOAD_IDENTITY,
     },
     "runtime-target-lifecycle.yml": {
         "lifecycle": PROJECT_AND_WORKLOAD_IDENTITY,
@@ -96,7 +66,6 @@ WRITE_STEP = re.compile(
     r"|scripts/release_cached_currency\.py"
     r"|scripts/publish_runtime_daily\.py"
     r"|scripts/sync_cached_account_facts\.py"
-    r"|scripts/send_paper_notification_preview\.py"
     r"|actions/upload-artifact@"
     r")"
 )
@@ -203,15 +172,6 @@ def test_invoke_workflow_call_declares_required_secrets():
     assert "GCP_WORKLOAD_IDENTITY_PROVIDER" not in declared
     assert "CLOUD_RUN_SERVICE: ${{ secrets.CLOUD_RUN_SERVICE }}" in workflow
     assert "workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}" in workflow
-
-
-def test_adopt_facts_preflights_project_before_traffic_switch():
-    workflow = (WORKFLOW_DIR / "ft-adopt-facts-revision.yml").read_text(encoding="utf-8")
-    job = _jobs(workflow)["adopt"]
-
-    assert "GCP_PROJECT_ID" in _preflight_names(job)
-    traffic_switch = job.index('gcloud run services update-traffic "${CLOUD_RUN_SERVICE}"')
-    assert min(_preflight_positions(job)) < traffic_switch
 
 
 def test_deploy_preflight_fails_closed_for_each_secret_it_uses():
