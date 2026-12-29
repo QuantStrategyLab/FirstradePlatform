@@ -11,17 +11,26 @@ special here.
 - `login` is the address of the stored session,
   `gs://<bucket>/<prefix>/sessions/<identity>/latest.json`. The
   [session renewal](account-archive-history.md#session-renewal) keeps it
-  alive. The runtime identity needs read access to this one object. The job
-  never logs in. A blocked or expired session is an ordinary broker outage:
+  alive. The runtime identity needs read access to this one object. A session
+  expires within hours, so a schedule must also call the renewal shortly before
+  the first start of the day, for example at 10:00 New York time. The regular
+  reads then keep it in use. The job never logs in. A blocked or expired session is an ordinary broker outage:
   the call ends without an order and the next one tries again.
 - Example for `adapter`: `{"account": "<account number>", "max_pending_fee": "0.10", "orders_reach_days": 30}`.
   `max_pending_fee` is the largest charge expected for one fill.
   `orders_reach_days` states how many days back the order list is complete.
   The opening needs 30 days, and daily operation needs the previous session
   across weekends and holidays. Set it only to what the probe has shown.
-- The library is unofficial and has no published schema. Run mode `probe`
-  first. It prints the field names of the answers without values. Correct the
-  table at the top of `portfolio_broker.py` when a name differs.
+- The library is unofficial and has no published schema. Balances, positions,
+  history and quotes were checked with mode `probe` on 2026-12-29. Order rows
+  are provisional until the account shows an order. The probe prints field
+  names, codes and formats without values. Correct the table at the top of
+  `portfolio_broker.py` when a name differs.
+- Firstrade has no field for settled cash. The job takes the smaller of cash
+  and buying power without margin, less the proceeds of sales that have not
+  settled.
+- Quotes carry a time of day without a date and no sign of a halt. The job
+  takes the latest moment that is not in the future.
 - The order list has no single executions. A fill is booked once its order is
   final, and its charge once the trade day is over.
 - Past days are valued with the raw closes of the provider that also serves

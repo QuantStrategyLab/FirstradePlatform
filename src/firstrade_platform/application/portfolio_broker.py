@@ -18,11 +18,12 @@ from quant_platform_kit.portfolio_book.broker import (
 )
 from quant_platform_kit.portfolio_book.reconciliation import FINAL
 
-# Provisional wire schema. No recursive lookup or fallback to similarly named fields.
-ERROR, RESULT, ITEMS = "error", "result", "items"
-TOTAL, SETTLED = "cash_balance", "settled_cash"
+# Balances, positions, history and quotes as read at the real API on 2026-12-29. Order rows are
+# provisional until the account shows one. No recursive lookup or fallback to similarly named fields.
+ERROR, RESULT, ITEMS, ALL = "error", "result", "items", "total"
+TOTAL, POWER = "cash_balance", "non_margin_buying_power"
 SYMBOL, SECURITY, QTY = "symbol", "sec_type", "quantity"
-ASSETS = {"STOCK": "", "OPTION": "OPTION:"}
+SHARE = 1  # Stocks and funds. Everything else keeps its code in the name.
 ID, ENTERED, STATUS, DONE, AVG = "order_id", "entered_time", "status", "filled_quantity", "avg_price"
 SIDE, TYPE, LIMIT, DURATION = "transaction", "price_type", "limit_price", "duration"
 SIDES = {"B": "buy", "S": "sell"}
@@ -36,7 +37,7 @@ DAY, LABEL, DESC, AMOUNT, TXID = "report_date", "trans_str", "description", "amo
 TRADES = {"BOUGHT": "buy", "SOLD": "sell"}
 KINDS = {"TAX": "tax", "WITHHELD": "tax", "WITHHOLDING": "tax", "FEE": "fee", "INTEREST": "interest",
          "DIVIDEND": "dividend", "DEPOSIT": "deposit", "WITHDRAWAL": "withdrawal"}
-REAL, REALTIME, STAMP, HALTED = "realtime", "1", "quote_time", "halted"
+REAL, REALTIME, STAMP, CLOCK = "realtime", "T", "quote_time", "%I:%M:%S %p"
 BOOK = ("bid", "ask", "bid_size", "ask_size")
 TRANSFERS = {"ACH", "WIRE"}
 ZERO = D(0)
@@ -79,6 +80,22 @@ def _time(value, zone):
     at = datetime.fromisoformat(value)
     if at.tzinfo is None: raise ValueError
     return at.astimezone(zone)
+
+def _clock(value, now):
+    """A quote has a New York time of day without a date: the latest one that is not in the future."""
+    at = datetime.combine(now.date(), datetime.strptime(value.upper(), CLOCK).time(), now.tzinfo)
+    return at if at <= now + timedelta(minutes=1) else at - timedelta(days=1)
+
+def _items(body):
+    """Rows of one answer and whether it holds all of them."""
+    rows = body[ITEMS]
+    if not isinstance(rows, list): raise ValueError
+    return rows, body[ALL] == len(rows)
+
+def _unsettled(pairs, today):
+    """Proceeds of today's sales settle on the next session. An order that stays open has no trade date."""
+    return sum((done * price for r, done, price in pairs
+                if r.order.side == "sell" and (r.at.date() == today or r.order.kind == "other")), ZERO)
 
 @lru_cache(maxsize=2)
 def _previous(day, calendar):
@@ -168,20 +185,20 @@ class PortfolioBroker:
         return body
 
     def _orders(self):
-        rows = self._get(urls.order_list(self.key))
-        if not isinstance(rows, list): raise ValueError
+        rows, whole = _items(self._get(urls.order_list(self.key)))
         pairs = [_order(r, self.cfg.currency, self.zone) for r in rows]
         if len({r.id for r, _, _ in pairs}) != len(rows): raise ValueError
-        return pairs
+        return pairs, whole
 
     @_read
     def account(self) -> Account:
         b = self._get(urls.account_balances(self.key))[RESULT]
-        total, settled = _number(b[TOTAL]), _number(b[SETTLED])
-        rows = self._get(urls.account_positions(self.key))[ITEMS]
-        if not isinstance(rows, list) or len(rows) >= 200: raise ValueError
+        total, power = _number(b[TOTAL]), _number(b[POWER])
+        rows, whole = _items(self._get(urls.account_positions(self.key)))
+        pairs, listed = self._orders()
+        if not whole or not listed: raise ValueError
         held, frozen, positions = Counter(), ZERO, {}
-        for r, done, _ in self._orders():
+        for r, done, _ in pairs:
             if r.status in FINAL: continue
             order = r.order
             remaining = order.quantity - done
@@ -189,9 +206,10 @@ class PortfolioBroker:
             else: frozen += remaining * order.limit if order.limit else max(total, ZERO)
         for row in rows:
             qty = _number(row[QTY])
-            symbol = ("SHORT:" if qty < 0 else "") + ASSETS[row[SECURITY]] + _id(row[SYMBOL])
+            symbol = ("SHORT:" if qty < 0 else "") + ("" if row[SECURITY] == SHARE else f"TYPE{row[SECURITY]}:") + _id(row[SYMBOL])
             if symbol in positions: raise ValueError
             positions[symbol] = Position(qty, max(ZERO, qty - held[symbol]))
+        settled = min(total, power) - _unsettled(pairs, self.now().astimezone(self.zone).date())
         return Account({self.cfg.currency: Cash(total, settled, frozen)}, positions)
 
     def _floor(self):
@@ -200,8 +218,9 @@ class PortfolioBroker:
 
     @_read
     def orders(self, since) -> History[OrderRecord]:
-        rows = tuple(r for r, _, _ in self._orders() if r.at >= since)
-        complete = since >= self._floor()
+        pairs, whole = self._orders()
+        rows = tuple(r for r, _, _ in pairs if r.at >= since)
+        complete = whole and since >= self._floor()
         closed = _previous(self.now().astimezone(self.zone).date(), self.cfg.calendar) if complete else None
         return History(rows, complete, closed)
 
@@ -211,9 +230,8 @@ class PortfolioBroker:
         if self.cfg.history_days < 1: raise ValueError
         while start <= end:
             stop = min(end, start + timedelta(days=self.cfg.history_days - 1))
-            page = self._get(urls.account_history(self.key, "cust", [str(start), str(stop)]))[ITEMS]
-            if not isinstance(page, list): raise ValueError
-            complete &= len(page) < 1000
+            page, whole = _items(self._get(urls.account_history(self.key, "cust", [str(start), str(stop)])))
+            complete &= whole
             for row in page:
                 day = date.fromisoformat(row[DAY])
                 if not start <= day <= stop: raise ValueError
@@ -223,7 +241,7 @@ class PortfolioBroker:
 
     @_read
     def fills(self, since) -> History[Fill]:
-        pairs = self._orders()
+        pairs, whole = self._orders()
         rows, complete = self._history(since)
         orders, trades = defaultdict(list), defaultdict(list)
         for r, qty, price in pairs:
@@ -233,7 +251,7 @@ class PortfolioBroker:
         fees = _fees(orders, trades, self.now().astimezone(self.zone).date())
         fills = tuple(Fill("fill:" + r.id, r.at, r.id, qty, price, fees.get(r.id))
                       for r, qty, price in pairs if r.filled and r.at >= since)
-        return History(fills, complete and since >= self._floor())
+        return History(fills, complete and whole and since >= self._floor())
 
     @_read
     def movements(self, since) -> History[Movement]:
@@ -253,9 +271,8 @@ class PortfolioBroker:
             if response.status_code != 200: raise ValueError
             q = _json(response).get(RESULT)  # An unknown symbol answers with an error and no result.
             if not q or q[SYMBOL] != symbol or q[REAL] != REALTIME: continue
-            halted = q.get(HALTED, False)
-            if type(halted) is not bool: raise ValueError
-            result[symbol] = Quote(*(_number(q[k]) for k in BOOK), _time(q[STAMP], self.zone), self.cfg.source, halted)
+            result[symbol] = Quote(*(_number(q[k]) for k in BOOK), _clock(q[STAMP], self.now().astimezone(self.zone)),
+                                   self.cfg.source, False)  # A halt has no field. The quote then stops or loses a side.
         return result
 
     def _write(self, url, data, cancel=None):
