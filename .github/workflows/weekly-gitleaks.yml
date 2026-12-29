@@ -12,6 +12,6 @@ permissions:
 jobs:
   secret-scan:
     name: Secret scan
-    uses: QuantStrategyLab/.github/.github/workflows/gitleaks.yml@ae341b9f5c30c1489464915743b2cc07948b9b53
+    uses: QuantStrategyLab/.github/.github/workflows/gitleaks.yml@8aab9bd086d762a84e1ea10674c0f598ada1b49c
     with:
       full-history: true
