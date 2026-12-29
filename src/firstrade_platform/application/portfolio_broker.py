@@ -115,18 +115,29 @@ def _movement(row, at, currency, seen):
     symbol = (row[SYMBOL] or None) if kind == "dividend" else None
     return Movement(_id(key), at, currency, amount, kind, symbol)
 
+def _charge(fees, side, found, rows):
+    """Book the whole charge on the last order and zero on the others, once all their shares are traded."""
+    if (not found or not rows or any(r.status not in FINAL for r, _, _ in found)
+            or sum(abs(_number(row[QTY])) for row in rows) != sum(qty for _, qty, _ in found)):
+        return False
+    gross = sum(qty * price for _, qty, price in found)
+    net = sum(_number(row[AMOUNT]) for row in rows)
+    fees.update({r.id: ZERO for r, _, _ in found})
+    fees[max(found, key=lambda pair: (pair[0].at, pair[0].id))[0].id] = (gross if side == "sell" else -gross) - net
+    return True
+
 def _fees(orders, trades, today):
-    """The whole charge of a closed day goes on the last order of the same fund and side, zero on the others."""
-    fees = {}
-    for key, rows in trades.items():
-        found = orders.get(key, [])
-        if (not found or key[2] >= today or any(r.status not in FINAL for r, _, _ in found)
-                or sum(abs(_number(row[QTY])) for row in rows) != sum(qty for _, qty, _ in found)):
-            continue
-        gross = sum(qty * price for _, qty, price in found)
-        net = sum(_number(row[AMOUNT]) for row in rows)
-        fees.update({r.id: ZERO for r, _, _ in found})
-        fees[max(found, key=lambda pair: (pair[0].at, pair[0].id))[0].id] = (gross if key[1] == "sell" else -gross) - net
+    """Compare each closed day of a fund and side by itself. An order that stayed open can trade on a
+    later day: it waits, and the days after it are added until the shares match."""
+    fees, waiting = {}, {}
+    for key in sorted(k for k in orders.keys() | trades.keys() if k[2] < today):
+        found, rows = orders.get(key, []), trades.get(key, [])
+        if _charge(fees, key[1], found, rows): continue
+        if _charge(fees, key[1], [f for f in found if f[0].order.kind != "other"], rows):
+            found, rows = [f for f in found if f[0].order.kind == "other"], []
+        old, past = waiting.pop(key[:2], ([], []))
+        found, rows = old + found, past + rows
+        if found and not _charge(fees, key[1], found, rows): waiting[key[:2]] = found, rows
     return fees
 
 
@@ -216,7 +227,7 @@ class PortfolioBroker:
         rows, complete = self._history(since)
         orders, trades = defaultdict(list), defaultdict(list)
         for r, qty, price in pairs:
-            if qty: orders[r.order.symbol, r.order.side, r.at.date()].append((r, qty, price))
+            if qty and r.at.date() >= since.astimezone(self.zone).date(): orders[r.order.symbol, r.order.side, r.at.date()].append((r, qty, price))
         for at, row in rows:
             if side := TRADES.get(row[LABEL].upper()): trades[row[SYMBOL], side, at.date()].append(row)
         fees = _fees(orders, trades, self.now().astimezone(self.zone).date())

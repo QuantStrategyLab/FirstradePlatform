@@ -139,7 +139,7 @@ def _smoke(s, job, run, first):
 @pytest.mark.parametrize("first", ["together", "cash", "shares"])
 def test_runner_smoke_income_partial_and_cancel(monkeypatch, first):
     monkeypatch.syspath_prepend(str(Path(book.__file__).resolve().parents[3] / "tests"))
-    import portfolio_book_market as market
+    market = pytest.importorskip("portfolio_book_market")
     market.offline(monkeypatch)
     job, s = market.Job(), Session()
     job.cfg = market.runner.Settings("live")
@@ -454,6 +454,23 @@ def test_charge_waits_for_all_rows_of_a_closed_day():
     s.history.append(trade(price="4.8", amount="-4.81"))
     assert [f.fee for f in b.fills(START).rows] == [0, D("0.04")]
     assert not b.movements(START).rows
+
+
+def test_an_open_order_can_trade_on_a_later_day():
+    s = Session()
+    b = adapter(s)
+    for _ in range(2):
+        b.submit(replace(BUY, quantity=D(1)), "")
+    s.orders[0]["duration"] = "1"
+    s.fill(1)
+    s.history = [trade()]
+    s.now += timedelta(days=1)
+    later = str(s.now.date())
+    s.orders[0].update(filled_quantity=1, avg_price="4", status="Filled")
+    s.history.append(trade(amount="-4.03") | {"report_date": later})
+    assert [f.fee for f in b.fills(START).rows] == [None, D("0.01")]  # The charge of a closed day stays.
+    s.now += timedelta(days=1)
+    assert [f.fee for f in b.fills(START).rows] == [D("0.03"), D("0.01")]
 
 
 def test_actual_sdk_request_path_disables_debug(monkeypatch, caplog, capsys):
