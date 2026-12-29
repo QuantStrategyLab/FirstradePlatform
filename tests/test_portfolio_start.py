@@ -2,6 +2,7 @@
 
 import json
 from datetime import timedelta
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace as Row
 
@@ -91,3 +92,8 @@ def test_only_manual_main_can_deploy():
     for item in ("environment: main-credentials", "options: [keep, shadow, probe]", "persist-credentials: false",
                  "uv run --no-sync python -m quant_platform_kit.portfolio_book.deploy"):
         assert item in workflow
+
+
+def test_the_image_has_the_libraries_that_the_kit_imports_late():
+    for name in ("google.cloud.secretmanager_v1", "google.cloud.storage", "pandas_market_calendars"):
+        import_module(name)

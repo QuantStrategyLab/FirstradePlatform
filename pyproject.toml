@@ -12,6 +12,7 @@ dependencies = [
     "firstrade==0.0.39",
     "flask",
     "google-auth",
+    "google-cloud-secret-manager",
     "google-cloud-storage",
     "gunicorn",
     "pandas_market_calendars",
