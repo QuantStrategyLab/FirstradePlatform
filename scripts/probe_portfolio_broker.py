@@ -22,10 +22,20 @@ WORDS = set("ACH CASH JOURNAL WIRE TRANSFER RECEIPT DEPOSIT WITHDRAWAL DIVIDEND 
             "NON FOREIGN TAX WITHHELD WITHHOLDING INTEREST CREDIT DEBIT FEE FEES BUY SELL BOUGHT SOLD REINVESTMENT".split())
 
 
+def _outcome(response):
+    """HTTP status and the shape of the error field, never its text."""
+    try:
+        body = ft._json(response)
+    except ValueError:
+        return [response.status_code, "no_json"]
+    error = body.get(ft.ERROR, "absent") if isinstance(body, dict) else "list"
+    return [response.status_code, error if error in ("", "absent", "list") else type(error).__name__]
+
+
 def _readonly(session, out):
     session.debug = False
-    calls, seconds = Counter(), Counter()
-    out.update(calls=calls, seconds=seconds)
+    calls, seconds, outcomes = Counter(), Counter(), {}
+    out.update(calls=calls, seconds=seconds, outcomes=outcomes)
 
     def read(method, url, *, timeout, allow_redirects, data=None):
         parsed = urlsplit(url)
@@ -36,7 +46,9 @@ def _readonly(session, out):
         start = monotonic()
         calls[name] += 1
         try:
-            return session._request("get", url=url, timeout=timeout, allow_redirects=False, data=None)
+            response = session._request("get", url=url, timeout=timeout, allow_redirects=False, data=None)
+            outcomes[name] = _outcome(response)
+            return response
         finally:
             seconds[name] += round(monotonic() - start, 4)
 
@@ -65,11 +77,23 @@ def _quotes(broker, funds, symbols, out):
     out["all_quotes_realtime"] = bool(funds) and all(q.get(ft.REAL) == ft.REALTIME for q in quotes)
 
 
+def _raw(broker, today):
+    """Ask every path before the first failure counts, so that one run shows all outcomes."""
+    key, raw, failed = broker.key, {}, False
+    period = [str(today.date() - timedelta(days=10)), str(today.date())]
+    for name, url in (("balances", urls.account_balances(key)), ("positions", urls.account_positions(key)),
+                      ("orders", urls.order_list(key)), ("history", urls.account_history(key, "cust", period))):
+        try:
+            raw[name] = broker._get(url)
+        except Exception:
+            failed = True
+    if failed:
+        raise ValueError("broker_read_failed")
+    return raw
+
+
 def _schema(broker, funds, today, out, expected):
-    key = broker.key
-    raw = dict(balances=broker._get(urls.account_balances(key)), positions=broker._get(urls.account_positions(key)),
-               orders=broker._get(urls.order_list(key)),
-               history=broker._get(urls.account_history(key, "cust", [str(today.date() - timedelta(days=10)), str(today.date())])))
+    raw = _raw(broker, today)
     rows = {name: [body.get(ft.RESULT, {})] if name == "balances" else body if isinstance(body, list) else body.get(ft.ITEMS, [])
             for name, body in raw.items()}
     symbols = {str(s).upper() for s in funds} | {str(r.get(ft.SYMBOL)).upper() for group in rows.values() for r in group}

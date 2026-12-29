@@ -390,6 +390,18 @@ def test_probe_masks_fields_and_labels_even_if_settlement_missing(monkeypatch, s
     assert not s.writes and set(out["calls"]) == set(out["seconds"]) == set(probe.PATHS.values())
 
 
+def test_probe_names_every_outcome_without_the_text():
+    from scripts import probe_portfolio_broker as probe
+
+    s = Session()
+    s.responses.update(balances=wire(dict(error="private reason"), 401), positions=wire(dict(error=None, items=[])),
+                       order_status=wire("<html>private</html>", 502))
+    out = probe.probe(s, KEY, Settings(), ["TEST"], {}, {})
+    assert out["outcomes"] == {"balances": [401, "str"], "positions": [200, "NoneType"],
+                               "orders": [502, "no_json"], "history": [200, "absent"]}
+    assert not out["completed"] and "private" not in json.dumps(out)
+
+
 def test_trades_are_never_movements_even_when_the_order_is_gone():
     s = Session()
     b = adapter(s)
