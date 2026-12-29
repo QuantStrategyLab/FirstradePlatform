@@ -30,6 +30,10 @@ def wire(body, status=200):
     return SimpleNamespace(status_code=status, text=body if isinstance(body, str) else json.dumps(body, default=str))
 
 
+def page(rows, total=None):
+    return wire(dict(error="", items=rows, total=len(rows) if total is None else total))
+
+
 def tx(label, amount, symbol="", **fields):
     return dict(report_date=str(NOW.date()), trans_str=label, amount=amount, symbol=symbol,
                 description="") | fields
@@ -39,7 +43,7 @@ def trade(symbol="TEST", qty=1, price="4", amount="-4.01", side="BOUGHT"):
     return tx(side, amount, symbol, quantity=qty, price=price)
 
 
-def holding(qty, symbol="TEST", kind="STOCK"):
+def holding(qty, symbol="TEST", kind=1):
     return dict(symbol=symbol, sec_type=kind, quantity=qty)
 
 
@@ -69,17 +73,17 @@ class Session:
 
     def _read(self, name, query):
         if name == "balances":
-            return wire(dict(result=dict(cash_balance=self.cash, settled_cash=self.cash) | self.fields))
-        if name == "positions": return wire(dict(items=self.positions))
-        if name == "order_status": return wire(self.orders)
+            return wire(dict(result=dict(cash_balance=self.cash, non_margin_buying_power=self.cash) | self.fields))
+        if name == "positions": return page(self.positions)
+        if name == "order_status": return page(self.orders)
         if name == "account_history":
             start, stop = query["range_arr[]"]
             assert query["range"] == ["cust"] and query["per_page"] == ["1000"]
-            return wire(dict(items=[r for r in self.history if start <= r["report_date"] <= stop]))
+            return page([r for r in self.history if start <= r["report_date"] <= stop])
         assert name == "quote"
         s, = query["q"]
-        return wire(dict(result=None if s == "ABSENT" else dict(symbol=s, realtime="0" if s == "LATE" else "1",
-                bid="4", ask="4", bid_size=300, ask_size=200, quote_time=self.now.isoformat(), halted=s == "HALT")))
+        return wire(dict(result=None if s == "ABSENT" else dict(symbol=s, realtime="F" if s == "LATE" else "T",
+                bid="4", ask="4", bid_size=300, ask_size=200, quote_time=self.now.strftime("%I:%M:%S %p").lower())))
 
     def _write(self, name, data):
         if name == "preview": return wire(dict(error=""))
@@ -183,24 +187,24 @@ def test_runner_smoke_income_partial_and_cancel(monkeypatch, first):
 def test_account_reservations_shorts_options_and_exact_cash():
     s = Session()
     b = adapter(s, currency="CAD")
-    s.positions = [holding("5.5"), holding(-3, "ALT"), holding(1, kind="OPTION")]
-    s.responses["balances"] = wire('{"result":{"settled_cash":"5","cash_balance":8.01234567890123456789}}')
+    s.positions = [holding("5.5"), holding(-3, "ALT"), holding(1, kind=2)]
+    s.responses["balances"] = wire('{"result":{"non_margin_buying_power":"5","cash_balance":8.01234567890123456789}}')
     b.submit(replace(BUY, side="sell"), "")
     s.fill(1)
     b.submit(BUY, "")
     a = b.account()
-    assert a.cash == {"CAD": Cash(D("8.01234567890123456789"), 5, D("12.0075"))}
+    assert a.cash == {"CAD": Cash(D("8.01234567890123456789"), 1, D("12.0075"))}
     assert a.positions == {"TEST": Position(D("5.5"), D("3.5")), "SHORT:ALT": Position(-3, 0),
-                           "OPTION:TEST": Position(1, 1)}
+                           "TYPE2:TEST": Position(1, 1)}
     assert b.cancel("1") == Answer("accepted", "1")
     assert b.account().positions["TEST"].sellable == D("5.5")
 
 
 @pytest.mark.parametrize("answer", [
-    wire({"result": {"cash_balance": 1, "buying_power": 50, "margin": {"settled_cash": 10}}}),
-    wire({"result": {"cash_balance_change": 10, "settled_cash": 10}}),
-    wire({"result": {"cash_balance": "NaN", "settled_cash": 10}}),
-    wire({"error": "private", "result": {"cash_balance": 1, "settled_cash": 1}}),
+    wire({"result": {"cash_balance": 1, "buying_power": 50, "margin": {"non_margin_buying_power": 10}}}),
+    wire({"result": {"cash_balance_change": 10, "non_margin_buying_power": 10}}),
+    wire({"result": {"cash_balance": "NaN", "non_margin_buying_power": 10}}),
+    wire({"error": "private", "result": {"cash_balance": 1, "non_margin_buying_power": 1}}),
     wire("<html>private</html>"), wire("private", 403), wire("private", 302), TimeoutError("private")])
 def test_outage_no_retry_no_disclosure(answer, caplog):
     s = Session()
@@ -292,20 +296,46 @@ def test_movement_kinds_occurrences_and_older_unlinked_trade():
 def test_split_ranges_and_truncated_history():
     s = Session()
     b = adapter(s, orders_reach_days=60)
-    s.history = [tx("INTEREST", 1)] * 1000
+    s.responses["account_history"] = page([], 1)
     since = START - timedelta(days=60)
     assert not b.movements(since).complete and s.calls["account_history"] == 3
     assert not b.fills(START).complete
-    s.positions = [holding(1)] * 200
-    with pytest.raises(ValueError):
-        b.account()
+    for name in ("positions", "order_status"):
+        s.responses = {name: page([], 1)}
+        with pytest.raises(ValueError):
+            b.account()
+    assert not b.orders(START).complete
+
+
+@pytest.mark.parametrize("text,expected", [("10:00:00 am", NOW), ("12:00:30 am", START + timedelta(seconds=30)),
+    ("10:00:20 AM", NOW + timedelta(seconds=20)), ("04:00:00 pm", NOW - timedelta(hours=18))])
+def test_a_quote_time_without_a_date_is_never_in_the_future(text, expected):
+    s = Session()
+    s.responses["quote"] = wire(dict(result=dict(symbol="TEST", realtime="T", bid=4, ask=5, bid_size=1, ask_size=1,
+                                                 quote_time=text)))
+    assert adapter(s).quotes(["TEST"])["TEST"].at == expected
+
+
+def test_only_cash_that_settled_counts():
+    s = Session()
+    s.fields = dict(non_margin_buying_power=900)
+    b = adapter(s)
+    assert b.account().cash["USD"].settled == 900
+    s.fields = dict(non_margin_buying_power=4000)
+    b.submit(replace(BUY, side="sell"), "")
+    s.fill(3)
+    assert b.account().cash["USD"].settled == 1000 - 12
+    s.now += timedelta(days=1)
+    assert b.account().cash["USD"].settled == 1000
+    s.orders[0]["duration"] = "1"
+    assert b.account().cash["USD"].settled == 1000 - 12
 
 
 def test_quotes_and_raw_closes():
     s = Session()
     b = adapter(s)
-    q = b.quotes(["ABSENT", "TEST", "LATE", "HALT"])
-    assert set(q) == {"TEST", "HALT"} and q["HALT"].halted
+    q = b.quotes(["ABSENT", "TEST", "LATE"])
+    assert set(q) == {"TEST"}
     r = q["TEST"]
     assert (r.at, r.source, r.bid, r.ask, r.bid_size, r.ask_size, r.halted) == (NOW, "feed", 4, 4, 300, 200, False)
     b.daily = lambda symbol, day: [dict(date="2026-12-08", close=10, volume=0),
@@ -378,12 +408,12 @@ def test_probe_masks_fields_and_labels_even_if_settlement_missing(monkeypatch, s
     raw = json.dumps(out)
     assert all(t not in raw for t in ("TEST", "private", "PRIVATE", KEY, "7.99", "USD"))
     assert out["completed"] is out["cash_exact"] is out["reads_equal"] is settled
-    assert out["settled_present"] is settled
+    assert out["power_present"] is settled
     assert out["fields"]["balances"]["cash_balance"] == ["str"]
     assert out["fields"]["orders"]["filled_quantity"] == ["int"]
     assert out["fields"]["history"]["report_date"] == ["str"]
     assert out["oldest_order_days"] == 1 and out["states"] == {"filled": 1}
-    assert out["movement_ids_equal"] and out["all_quotes_realtime"] and out["quote_status"]
+    assert out["movement_ids_equal"] and out["all_quotes_realtime"] and not out["quote_status"]
     assert not out["same_day_trade_row"] and out["charges_present"] and out["remark_echoed"]
     assert "ACH DEPOSIT ACH * * #" in out["names"]
     assert not out["order_id_present"] and not out["trade_times"] and not out["trade_fee_fields"]
@@ -398,7 +428,7 @@ def test_probe_names_every_outcome_without_the_text():
                        order_status=wire("<html>private</html>", 502))
     out = probe.probe(s, KEY, Settings(), ["TEST"], {}, {})
     assert out["outcomes"] == {"balances": [401, "str"], "positions": [200, "NoneType"],
-                               "orders": [502, "no_json"], "history": [200, "absent"]}
+                               "orders": [502, "no_json"], "history": [200, ""]}
     assert not out["completed"] and "private" not in json.dumps(out)
 
 
@@ -462,7 +492,7 @@ def test_unknown_symbol_does_not_hide_other_quotes():
 
 def test_missing_quote_field_and_missing_order_id():
     s = Session()
-    s.responses["quote"] = wire(dict(result=dict(symbol="TEST", realtime="1", bid=4)))
+    s.responses["quote"] = wire(dict(result=dict(symbol="TEST", realtime="T", bid=4)))
     with pytest.raises(ValueError, match="broker_read_failed"):
         adapter(s).quotes(["TEST"])
     s.responses["place"] = wire(dict(error="", order_id=None))

@@ -108,9 +108,9 @@ def _older(broker, today):
 
 def _cash(row, rows):
     """How the balance fields relate to each other, without any amount."""
-    if "non_margin_buying_power" not in row:
+    if not {ft.POWER, "total_account_value"} <= row.keys():
         return None
-    cash, power = Decimal(str(row["cash_balance"])), Decimal(str(row["non_margin_buying_power"]))
+    cash, power = Decimal(str(row[ft.TOTAL])), Decimal(str(row[ft.POWER]))
     held = sum(Decimal(str(r["market_value"])) for r in rows)
     return dict(power="equal" if power == cash else "below" if power < cash else "above",
                 value_is_cash_plus_holdings=abs(Decimal(str(row["total_account_value"])) - cash - held) < Decimal("1"))
@@ -119,7 +119,7 @@ def _cash(row, rows):
 def _quotes(broker, funds, symbols, out):
     quotes = [broker._get(urls.quote(broker.key, s)).get(ft.RESULT) or {} for s in funds]
     out["fields"]["quotes"], out["values"]["quotes"] = _fields(quotes, symbols), _values(quotes)
-    out["quote_status"] = any(ft.HALTED in q or ft.STATUS in q for q in quotes)
+    out["quote_status"] = any(ft.STATUS in q for q in quotes)
     out["all_quotes_realtime"] = bool(funds) and all(q.get(ft.REAL) == ft.REALTIME for q in quotes)
 
 
@@ -156,7 +156,7 @@ def _schema(broker, funds, today, out, expected):
     remarks = {r[k] for r in rows["orders"] for k in ("remark", "tag") if r.get(k)}
     out.update(names=sorted({_masked(r, symbols) for r in rows["history"]}), trades=len(trades),
                remarks=len(remarks), remark_echoed=bool(expected and expected in remarks),
-               margin="margin" in rows["balances"][0], settled_present=ft.SETTLED in rows["balances"][0],
+               margin="margin" in rows["balances"][0], power_present=ft.POWER in rows["balances"][0],
                trade_ids=bool(trades) and all(r.get(ft.TXID) or r.get("id") for r in trades),
                order_id_present=bool(trades) and all(r.get(ft.ID) for r in trades),
                trade_fee_fields=any("fee" in k.lower() or "commission" in k.lower() for r in trades for k in r),
@@ -166,8 +166,8 @@ def _schema(broker, funds, today, out, expected):
     ages = [(today.date() - ft._time(r[ft.ENTERED], broker.zone).date()).days for r in rows["orders"]]
     out["oldest_order_days"] = max(ages, default=0)
     out["orders_reach_observed"] = bool(ages and max(ages) >= broker.cfg.orders_reach_days)
-    out["cash_fields_differ"] = bool(out["settled_present"] and
-        rows["balances"][0].get(ft.TOTAL) != rows["balances"][0][ft.SETTLED])
+    out["cash_fields_differ"] = bool(out["power_present"] and
+        rows["balances"][0].get(ft.TOTAL) != rows["balances"][0][ft.POWER])
     return trades
 
 
