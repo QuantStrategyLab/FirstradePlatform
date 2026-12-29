@@ -9,8 +9,9 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from firstrade import urls
+from quant_platform_kit.portfolio_book.evidence import cash_exact, load, movements_repeat
 from quant_platform_kit.portfolio_book.journal import State
-from quant_platform_kit.portfolio_book.reconciliation import FINAL, _check_orders, _read, balances
+from quant_platform_kit.portfolio_book.reconciliation import _read
 
 from firstrade_platform.application import portfolio_broker as ft
 
@@ -57,17 +58,20 @@ def _masked(row, symbols):
                     for t in re.findall(r"[A-Z]+|[0-9]+", text))
 
 
+def _quotes(broker, funds, symbols, out):
+    quotes = [broker._get(urls.quote(broker.key, s)).get(ft.RESULT) or {} for s in funds]
+    out["fields"]["quotes"] = _fields(quotes, symbols)
+    out["quote_status"] = any(ft.HALTED in q or ft.STATUS in q for q in quotes)
+    out["all_quotes_realtime"] = bool(funds) and all(q.get(ft.REAL) == ft.REALTIME for q in quotes)
+
+
 def _schema(broker, funds, today, out, expected):
     key = broker.key
     raw = dict(balances=broker._get(urls.account_balances(key)), positions=broker._get(urls.account_positions(key)),
                orders=broker._get(urls.order_list(key)),
                history=broker._get(urls.account_history(key, "cust", [str(today.date() - timedelta(days=10)), str(today.date())])))
-    rows = {}
-    for name, body in raw.items():
-        if name == "balances":
-            rows[name] = [body.get(ft.RESULT, {})]
-        else:
-            rows[name] = body if isinstance(body, list) else body.get(ft.ITEMS, [])
+    rows = {name: [body.get(ft.RESULT, {})] if name == "balances" else body if isinstance(body, list) else body.get(ft.ITEMS, [])
+            for name, body in raw.items()}
     symbols = {str(s).upper() for s in funds} | {str(r.get(ft.SYMBOL)).upper() for group in rows.values() for r in group}
     out["fields"] = {k: _fields(v, symbols) for k, v in rows.items()}
     out["envelopes"] = {k: _fields([v], symbols) for k, v in raw.items() if isinstance(v, dict)}
@@ -82,10 +86,7 @@ def _schema(broker, funds, today, out, expected):
                trade_fee_fields=any("fee" in k.lower() or "commission" in k.lower() for r in trades for k in r),
                trade_times=any("time" in k.lower() for r in trades for k in r),
                states=Counter(ft.STATES.get(r.get(ft.STATUS, "").upper(), "unknown") for r in rows["orders"]))
-    quotes = [broker._get(urls.quote(key, s)).get(ft.RESULT) or {} for s in funds]
-    out["fields"]["quotes"] = _fields(quotes, symbols)
-    out["quote_status"] = any(ft.HALTED in q or ft.STATUS in q for q in quotes)
-    out["all_quotes_realtime"] = bool(funds) and all(q.get(ft.REAL) == ft.REALTIME for q in quotes)
+    _quotes(broker, funds, symbols, out)
     ages = [(today.date() - ft._time(r[ft.ENTERED], broker.zone).date()).days for r in rows["orders"]]
     out["oldest_order_days"] = max(ages, default=0)
     out["orders_reach_observed"] = bool(ages and max(ages) >= broker.cfg.orders_reach_days)
@@ -104,29 +105,20 @@ def probe(session, key, settings, funds, opening, out, expected_remark=None):
         since = max(today - timedelta(days=10), broker._floor())
         state = State(since, {k: Decimal(v) for k, v in opening.items()}, {})
         orders, fills, movements = broker.orders(since), broker.fills(since), broker.movements(since)
-        records, executions, state.movements = ({r.id: r for r in h.rows} for h in (orders, fills, movements))
-        _check_orders(state, records, executions, broker.capabilities)
-        final = {r.id for r in records.values() if r.status in FINAL and r.filled}
-        charged = {f.order_id for f in fills.rows if f.fee is not None}
-        current = {k for k in final if records[k].at.date() == today.date()}
-        wider = broker.movements(since - timedelta(days=1))
+        final, charged = load(state, broker, orders, fills, movements)
+        current = {k for k in final if state.orders[k].at.date() == today.date()}
         seen = {(r[ft.SYMBOL], ft.TRADES[r[ft.LABEL].upper()], r[ft.DAY]) for r in trades}
         out["fee_dates_match"] = bool(charged) and all(
-            (r.order.symbol, r.order.side, str(r.at.date())) in seen for r in records.values() if r.id in charged)
+            (r.order.symbol, r.order.side, str(r.at.date())) in seen for r in orders.rows if r.id in charged)
         out.update(final_executed=len(final), charges_present=bool(final) and final <= charged,
                    executed_today=len(current), same_day_trade_row=any(r[ft.DAY] == str(today.date()) for r in trades),
-                   movements=len(movements.rows), movement_ids_equal=wider.complete and
-                   state.movements == {r.id: r for r in wider.rows if r.at >= since})
+                   movements=len(movements.rows), movement_ids_equal=movements_repeat(state, broker))
         out["quotes_usable"] = bool(funds) and set(broker.quotes(funds)) == set(funds)
         first = _read(state, broker)
         if not first: return
         out["reads_equal"] = first == _read(state, broker)
-        account, orders, fills, movements = first
-        state.orders, state.fills, state.movements = ({r.id: r for r in h.rows} for h in (orders, fills, movements))
-        expected, _ = balances(state)
-        out["cash_exact"] = bool(opening and out["reads_equal"] and all(f.fee is not None for f in fills.rows)
-                                and {k: v for k, v in expected.items() if v} ==
-                                {k: v.total for k, v in account.cash.items() if v.total})
+        load(state, broker, *first[1:])
+        out["cash_exact"] = out["reads_equal"] and cash_exact(state, first[0])
         out["completed"] = True
     except Exception:
         pass

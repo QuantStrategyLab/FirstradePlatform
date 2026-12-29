@@ -65,6 +65,9 @@ class Session:
             answer = self.responses[name]
             if isinstance(answer, Exception): raise answer
             return answer
+        return self._write(name, data) if method == "post" else self._read(name, query)
+
+    def _read(self, name, query):
         if name == "balances":
             return wire(dict(result=dict(cash_balance=self.cash, settled_cash=self.cash) | self.fields))
         if name == "positions": return wire(dict(items=self.positions))
@@ -73,10 +76,12 @@ class Session:
             start, stop = query["range_arr[]"]
             assert query["range"] == ["cust"] and query["per_page"] == ["1000"]
             return wire(dict(items=[r for r in self.history if start <= r["report_date"] <= stop]))
-        if name == "quote":
-            s, = query["q"]
-            return wire(dict(result=None if s == "ABSENT" else dict(symbol=s, realtime="0" if s == "LATE" else "1",
-                    bid="4", ask="4", bid_size=300, ask_size=200, quote_time=self.now.isoformat(), halted=s == "HALT")))
+        assert name == "quote"
+        s, = query["q"]
+        return wire(dict(result=None if s == "ABSENT" else dict(symbol=s, realtime="0" if s == "LATE" else "1",
+                bid="4", ask="4", bid_size=300, ask_size=200, quote_time=self.now.isoformat(), halted=s == "HALT")))
+
+    def _write(self, name, data):
         if name == "preview": return wire(dict(error=""))
         if name == "place":
             key = str(len(self.orders) + 1)
@@ -99,22 +104,8 @@ def adapter(s, **kwargs):
                            daily=lambda symbol, day: [dict(date=day.isoformat(), close=4, volume=1)])
 
 
-@pytest.mark.parametrize("first", ["together", "cash", "shares"])
-def test_runner_smoke_income_partial_and_cancel(monkeypatch, first):
-    monkeypatch.syspath_prepend(str(Path(book.__file__).resolve().parents[3] / "tests"))
-    import portfolio_book_market as market
-    market.offline(monkeypatch)
-    job, s = market.Job(), Session()
-    job.cfg = market.runner.Settings("live")
-    ctrl = RuntimeControlDecision(True, True, True, "active", "live", "synthetic", True, job.limits.risk_tier, 1, "ok")
-    monkeypatch.setattr(market.runner, "fetch_runtime_control_config", lambda **kwargs: ctrl)
-
-    def run():
-        b = adapter(s, max_pending_fee="0.02")
-        return market.runner.run(job.j, b, job.limits, job.cfg, now=lambda: s.now,
-            closes=lambda day: closes(b, day, job.limits.allowed_symbols), history_key="synthetic",
-            read_stop=job.read_stop, read_halt=lambda: market.build_halt_marker(halted=False, reason="test", updated_at=s.now))
-
+def _smoke(s, job, run, first):
+    """The one-share test, income and a partial fill whose cash or shares may arrive first."""
     assert run()["reason"] == "order_accepted"
     smoke, = s.orders
     assert smoke["quantity"] == 1
@@ -142,6 +133,26 @@ def test_runner_smoke_income_partial_and_cancel(monkeypatch, first):
     assert len(early.movements) == 2 and len(early.fills) == 1
     if first == "cash": s.positions = after
     if first == "shares": s.cash -= 8
+    return held
+
+
+@pytest.mark.parametrize("first", ["together", "cash", "shares"])
+def test_runner_smoke_income_partial_and_cancel(monkeypatch, first):
+    monkeypatch.syspath_prepend(str(Path(book.__file__).resolve().parents[3] / "tests"))
+    import portfolio_book_market as market
+    market.offline(monkeypatch)
+    job, s = market.Job(), Session()
+    job.cfg = market.runner.Settings("live")
+    ctrl = RuntimeControlDecision(True, True, True, "active", "live", "synthetic", True, job.limits.risk_tier, 1, "ok")
+    monkeypatch.setattr(market.runner, "fetch_runtime_control_config", lambda **kwargs: ctrl)
+
+    def run():
+        b = adapter(s, max_pending_fee="0.02")
+        return market.runner.run(job.j, b, job.limits, job.cfg, now=lambda: s.now,
+            closes=lambda day: closes(b, day, job.limits.allowed_symbols), history_key="synthetic",
+            read_stop=job.read_stop, read_halt=lambda: market.build_halt_marker(halted=False, reason="test", updated_at=s.now))
+
+    held = _smoke(s, job, run, first)
     s.now += timedelta(minutes=1)
     assert run()["reason"] == "working"
     head = job.j.head()
