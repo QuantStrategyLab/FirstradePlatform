@@ -79,7 +79,7 @@ jobs:
           import tomllib
           from pathlib import Path
 
-          required = {"quant-platform-kit", "us-equity-strategies"}
+          required = {"quant-platform-kit", "quant-strategies"}
           lock = tomllib.loads(Path("uv.lock").read_text(encoding="utf-8"))
           refs = {}
           for package in lock.get("package", []):
@@ -103,12 +103,12 @@ jobs:
           ref: ${{ steps.locked-shared-refs.outputs.quant_platform_kit }}
           path: external/QuantPlatformKit
 
-      - name: Checkout UsEquityStrategies
+      - name: Checkout QuantStrategies
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          repository: QuantStrategyLab/UsEquityStrategies
-          ref: ${{ steps.locked-shared-refs.outputs.us_equity_strategies }}
-          path: external/UsEquityStrategies
+          repository: QuantStrategyLab/QuantStrategies
+          ref: ${{ steps.locked-shared-refs.outputs.quant_strategies }}
+          path: external/QuantStrategies
 
       - name: Setup Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -124,7 +124,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git -C external/QuantPlatformKit rev-parse HEAD)" = "${{ steps.locked-shared-refs.outputs.quant_platform_kit }}"
-          test "$(git -C external/UsEquityStrategies rev-parse HEAD)" = "${{ steps.locked-shared-refs.outputs.us_equity_strategies }}"
+          test "$(git -C external/QuantStrategies rev-parse HEAD)" = "${{ steps.locked-shared-refs.outputs.quant_strategies }}"
 
       - name: Smoke import pinned shared packages
         run: |
@@ -137,7 +137,7 @@ jobs:
 
           lock = tomllib.loads(Path("uv.lock").read_text(encoding="utf-8"))
           for package in lock["package"]:
-              if package["name"] not in {"quant-platform-kit", "us-equity-strategies"}:
+              if package["name"] not in {"quant-platform-kit", "quant-strategies"}:
                   continue
               expected = package["source"]["git"].rsplit("#", 1)[1]
               installed = json.loads(importlib.metadata.distribution(package["name"]).read_text("direct_url.json") or "{}")
@@ -145,7 +145,7 @@ jobs:
           PY
           uv run --no-sync python - <<'PY'
           from quant_platform_kit.common.port_adapters import CallableNotificationPort, CallablePortfolioPort
-          from us_equity_strategies import resolve_canonical_profile
+          from quant_strategies import resolve_canonical_profile
 
           assert CallableNotificationPort
           assert CallablePortfolioPort

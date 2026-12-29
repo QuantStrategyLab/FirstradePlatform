@@ -24,7 +24,7 @@ def test_ci_shared_checkouts_use_locked_refs() -> None:
     assert "name: Read locked shared dependency refs" in workflow
     for name, directory in (
         ("quant_platform_kit", "QuantPlatformKit"),
-        ("us_equity_strategies", "UsEquityStrategies"),
+        ("quant_strategies", "QuantStrategies"),
     ):
         assert f"ref: ${{{{ steps.locked-shared-refs.outputs.{name} }}}}" in workflow
         assert f'git -C external/{directory} rev-parse HEAD' in workflow
@@ -48,7 +48,7 @@ def test_ci_installed_shared_identity_matches_lock(monkeypatch) -> None:
     refs = {
         package["name"]: package["source"]["git"].rsplit("#", 1)[1]
         for package in tomllib.loads(Path("uv.lock").read_text())["package"]
-        if package["name"] in {"quant-platform-kit", "us-equity-strategies"}
+        if package["name"] in {"quant-platform-kit", "quant-strategies"}
     }
     identities = {name: {"vcs_info": {"commit_id": ref}} for name, ref in refs.items()}
 

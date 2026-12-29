@@ -1,7 +1,7 @@
 """Firstrade strategy execution orchestration.
 
 The service follows the same boundary as the other platform repositories:
-strategy logic stays in UsEquityStrategies, while this module assembles broker
+strategy logic stays in QuantStrategies, while this module assembles broker
 inputs, maps strategy decisions to a value-target plan, and routes orders
 through Firstrade-specific ports.
 """
@@ -103,7 +103,7 @@ from firstrade_platform.runtime_config_support import (
 )
 from firstrade_platform.runtime_execution_policy import dca_execution_unsupported_reason, notional_buy_execution_enabled
 from quant_platform_kit.common.us_equity_sessions import Session, session_gate
-from us_equity_strategies.signals import resolve_external_market_signal_inputs
+from quant_strategies.signals import resolve_external_market_signal_inputs
 from firstrade_platform.strategy_runtime import load_strategy_runtime
 
 _MARKET_CALENDAR = os.getenv("FIRSTRADE_MARKET_CALENDAR", "NYSE")

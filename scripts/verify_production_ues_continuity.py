@@ -17,7 +17,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 
-UES = "us-equity-strategies"
+UES = "quant-strategies"
 SHA = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -88,13 +88,13 @@ def verify(service: str, project: str, region: str) -> None:
     active_commit = _active_commit(service, project, region)
     candidate_lock = _ues_lock_revision(Path("uv.lock").read_text(encoding="utf-8"))
     candidate_project = _ues_project_revision(Path("pyproject.toml").read_text(encoding="utf-8"))
-    candidate_qsl = tomllib.loads(Path("qsl.toml").read_text(encoding="utf-8")).get("qsl", {}).get("requires", {}).get("us_equity_strategies")
+    candidate_qsl = tomllib.loads(Path("qsl.toml").read_text(encoding="utf-8")).get("qsl", {}).get("requires", {}).get("quant_strategies")
     if candidate_lock != candidate_project or candidate_qsl != candidate_lock:
         raise ContinuityError("Candidate UES lock, direct dependency, and QSL contract disagree")
     _run("git", "fetch", "--no-tags", "--depth=1", "origin", active_commit)
     active_lock = _ues_lock_revision(_run("git", "show", f"{active_commit}:uv.lock"))
     active_project = _ues_project_revision(_run("git", "show", f"{active_commit}:pyproject.toml"))
-    active_qsl = tomllib.loads(_run("git", "show", f"{active_commit}:qsl.toml")).get("qsl", {}).get("requires", {}).get("us_equity_strategies")
+    active_qsl = tomllib.loads(_run("git", "show", f"{active_commit}:qsl.toml")).get("qsl", {}).get("requires", {}).get("quant_strategies")
     if active_lock != active_project or active_qsl != active_lock:
         raise ContinuityError("Serving revision UES lock, direct dependency, and QSL contract disagree")
     if candidate_lock != active_lock:

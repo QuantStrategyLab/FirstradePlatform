@@ -21,7 +21,7 @@ def pytest_addoption(parser):
 def pytest_configure(config):
     roots = {}
     for namespace, option in (("quant_platform_kit", "qpk_checkout"),
-                              ("us_equity_strategies", "ues_checkout")):
+                              ("quant_strategies", "ues_checkout")):
         value = config.getoption(option)
         if value:
             roots[namespace] = value

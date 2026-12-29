@@ -17,7 +17,7 @@ from quant_platform_kit.common.strategies import (
     get_enabled_profiles_for_platform,
     resolve_platform_strategy_definition,
 )
-from us_equity_strategies import (
+from quant_strategies import (
     get_platform_runtime_adapter,
     get_runtime_enabled_profiles,
     get_strategy_catalog,

@@ -22,7 +22,7 @@ from firstrade_platform.runtime_config_support import (
     PlatformRuntimeSettings,
     _resolve_bucket_e_investment_amount_mode,
 )
-from us_equity_strategies.signals import resolve_external_market_signal_inputs
+from quant_strategies.signals import resolve_external_market_signal_inputs
 from firstrade_platform.strategy_loader import (
     load_strategy_entrypoint_for_profile,
     load_strategy_runtime_adapter_for_profile,
@@ -285,7 +285,7 @@ def _apply_bucket_e_manifest_compatibility(
         and "remaining_cap_headroom_usd" not in declared_keys
     ):
         raise ValueError(
-            "investment_amount_mode='cash_sweep' requires a UsEquityStrategies release "
+            "investment_amount_mode='cash_sweep' requires a QuantStrategies release "
             "declaring remaining_cap_headroom_usd in ibit_smart_dca manifest."
         )
     if "remaining_cap_headroom_usd" in overrides and "remaining_cap_headroom_usd" not in declared_keys:
