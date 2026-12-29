@@ -35,3 +35,14 @@ special here.
   final, and its charge once the trade day is over.
 - Past days are valued with the raw closes of the provider that also serves
   the signals.
+
+## Daily account report
+
+[Deploy account reports](../.github/workflows/deploy-account-report.yml) on
+`main` installs one read-only job per entry of `PORTFOLIO_REPORTS`, runs it
+and schedules it. The format is in the portfolio job page of the kit.
+
+- `account` is the account number and `login` the stored session. Schedule the
+  report after a renewal of that session, the job never logs in.
+- `adapter` can be empty. The currency is then the dollar.
+- A list of holdings or movements that Firstrade cut short is refused.

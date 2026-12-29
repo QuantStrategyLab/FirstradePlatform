@@ -445,6 +445,7 @@ def test_probe_values_hold_no_amount_date_or_name():
                                           "purchase_date": ["9999-99-99"]}
     assert out["values"]["balances"]["margin_balance"] == ["zero"]
     assert out["older"]["rows"] and out["older"]["names"] == ["ACH DEPOSIT * #"]
+    out.pop("seconds")  # Measured durations can contain any digits.
     assert all(t not in json.dumps(out).lower() for t in ("private", "2026", "1000"))
 
 
