@@ -402,6 +402,22 @@ def test_probe_names_every_outcome_without_the_text():
     assert not out["completed"] and "private" not in json.dumps(out)
 
 
+def test_probe_values_hold_no_amount_date_or_name():
+    from scripts import probe_portfolio_broker as probe
+
+    s = Session()
+    s.positions = [holding(3, kind=1) | dict(market_value=D(12), purchase_date="2026-01-02", company_name="Private")]
+    s.fields = dict(non_margin_buying_power=s.cash, total_account_value=s.cash + 12, margin_balance=0)
+    s.history = [tx("ACH DEPOSIT", 2, description="private 123")]
+    out = probe.probe(s, KEY, Settings(), ["TEST"], {}, {})
+    assert out["cash"] == {"power": "equal", "value_is_cash_plus_holdings": True}
+    assert out["values"]["positions"] == {"sec_type": ["1"], "quantity": ["plus"],
+                                          "purchase_date": ["9999-99-99"]}
+    assert out["values"]["balances"]["margin_balance"] == ["zero"]
+    assert out["older"]["rows"] and out["older"]["names"] == ["ACH DEPOSIT * #"]
+    assert all(t not in json.dumps(out).lower() for t in ("private", "2026", "1000"))
+
+
 def test_trades_are_never_movements_even_when_the_order_is_gone():
     s = Session()
     b = adapter(s)
@@ -513,12 +529,13 @@ def test_probe_keeps_schema_when_order_time_unknown(monkeypatch):
 
     s = Session()
     s.positions = [holding(1)]
-    s.orders = [dict(status="private", other_timestamp="private")]
+    s.orders = [dict(status="Executed", other_timestamp="private")]
     s.history = [trade() | dict(transaction_id="private", commission="private", trade_time="private")]
     monkeypatch.setattr(probe.ft, "PortfolioBroker", lambda session, key, cfg: PortfolioBroker(session, key, cfg, now=lambda: NOW))
     out = probe.probe(s, KEY, Settings(), ["LATE"], {}, {})
     assert not out["completed"] and not out["all_quotes_realtime"]
     assert out["trade_ids"] and out["trade_fee_fields"] and out["trade_times"]
     assert out["fields"]["orders"]["other_timestamp"] == ["str"]
+    assert out["values"]["orders"] == {"status": ["Executed"]}
     assert out["fields"]["positions"]["quantity"] == ["int"]
     assert "private" not in json.dumps(out)

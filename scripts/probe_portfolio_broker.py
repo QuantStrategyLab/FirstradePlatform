@@ -70,9 +70,55 @@ def _masked(row, symbols):
                     for t in re.findall(r"[A-Z]+|[0-9]+", text))
 
 
+CODES = {"sec_type", "realtime", "show_close", "status", "order_status", "transaction", "price_type", "duration",
+         "side", "is_overnight", "loan", "statusCode"}
+STAMPS = re.compile("(time|date)$")
+
+
+def _format(text):
+    """The shape of a time: digits as 9, letters as a, except the marks of a time."""
+    known = {"T", "Z", "AM", "PM", "ET", "EST", "EDT"}
+    words = re.sub("[A-Za-z]+", lambda m: m[0] if m[0].upper() in known else "a" * len(m[0]), text[:40])
+    return re.sub("[0-9]", "9", words)
+
+
+def _values(rows):
+    """Short codes, the format of times with every digit masked, and only the sign of an amount."""
+    values = defaultdict(set)
+    for row in rows:
+        for name, value in row.items():
+            if name in CODES and re.fullmatch("[A-Za-z0-9_ -]{0,24}", str(value)):
+                values[name].add(str(value))
+            elif STAMPS.search(name) and isinstance(value, str):
+                values[name].add(_format(value))
+            elif isinstance(value, (int, Decimal)) and not isinstance(value, bool):
+                values[name].add("zero" if value == 0 else "plus" if value > 0 else "minus")
+    return {name: sorted(found) for name, found in values.items()}
+
+
+def _older(broker, today):
+    """Rows of the last year in periods of 30 days, only for names and formats."""
+    rows, end = [], today.date()
+    while len(rows) < 20 and (today.date() - end).days < 360:
+        period = [str(end - timedelta(days=29)), str(end)]
+        rows += broker._get(urls.account_history(broker.key, "cust", period)).get(ft.ITEMS, [])
+        end -= timedelta(days=30)
+    return rows
+
+
+def _cash(row, rows):
+    """How the balance fields relate to each other, without any amount."""
+    if "non_margin_buying_power" not in row:
+        return None
+    cash, power = Decimal(str(row["cash_balance"])), Decimal(str(row["non_margin_buying_power"]))
+    held = sum(Decimal(str(r["market_value"])) for r in rows)
+    return dict(power="equal" if power == cash else "below" if power < cash else "above",
+                value_is_cash_plus_holdings=abs(Decimal(str(row["total_account_value"])) - cash - held) < Decimal("1"))
+
+
 def _quotes(broker, funds, symbols, out):
     quotes = [broker._get(urls.quote(broker.key, s)).get(ft.RESULT) or {} for s in funds]
-    out["fields"]["quotes"] = _fields(quotes, symbols)
+    out["fields"]["quotes"], out["values"]["quotes"] = _fields(quotes, symbols), _values(quotes)
     out["quote_status"] = any(ft.HALTED in q or ft.STATUS in q for q in quotes)
     out["all_quotes_realtime"] = bool(funds) and all(q.get(ft.REAL) == ft.REALTIME for q in quotes)
 
@@ -94,10 +140,16 @@ def _raw(broker, today):
 
 def _schema(broker, funds, today, out, expected):
     raw = _raw(broker, today)
+    older = _older(broker, today)
     rows = {name: [body.get(ft.RESULT, {})] if name == "balances" else body if isinstance(body, list) else body.get(ft.ITEMS, [])
             for name, body in raw.items()}
     symbols = {str(s).upper() for s in funds} | {str(r.get(ft.SYMBOL)).upper() for group in rows.values() for r in group}
     out["fields"] = {k: _fields(v, symbols) for k, v in rows.items()}
+    out["values"] = {k: _values(v) for k, v in rows.items()}
+    symbols |= {str(r.get(ft.SYMBOL)).upper() for r in older}
+    out["older"] = dict(rows=len(older), fields=_fields(older, symbols), values=_values(older),
+                        names=sorted({_masked(r, symbols) for r in older}))
+    out["cash"] = _cash(rows["balances"][0], rows["positions"])
     out["envelopes"] = {k: _fields([v], symbols) for k, v in raw.items() if isinstance(v, dict)}
     out["counts"] = {k: len(v) for k, v in rows.items() if k != "balances"}
     trades = [r for r in rows["history"] if (r.get(ft.LABEL) or "").upper() in ft.TRADES]
