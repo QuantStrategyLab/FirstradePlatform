@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
-from us_equity_strategies.cash_only_equity import (
+from quant_strategies.cash_only_equity import (
     build_portfolio_inputs_from_snapshot,
     resolve_weight_translation_equity,
 )
@@ -23,7 +23,7 @@ from quant_platform_kit.common.presentation import (
     ValueTargetExecutionSemantics,
     split_value_target_annotation_parts,
 )
-from us_equity_strategies.catalog import resolve_canonical_profile
+from quant_strategies.catalog import resolve_canonical_profile
 
 _SAFE_HAVEN_SYMBOLS = frozenset({"BOXX", "BIL"})
 _INCOME_SYMBOLS = frozenset({"QQQI", "SPYI"})

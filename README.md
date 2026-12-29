@@ -16,8 +16,8 @@ Software manages one portfolio with three parts.
 Each part can be off, in shadow (records only), in paper (a broker practice
 account), or live. Deterministic checks control execution. AI review is advisory.
 
-QuantPlatformKit supplies shared runtime code. UsEquityStrategies supplies the
-strategies. UsEquitySnapshotPipelines supplies research artifacts and shadow
+QuantPlatformKit supplies shared runtime code. QuantStrategies supplies the
+strategies. QuantResearch supplies research artifacts and shadow
 records. QuantRuntimeSettings manages settings and the web console. Cloud
 Scheduler runs trading schedules. Operators follow results in the console
 and Telegram.

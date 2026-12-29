@@ -12,7 +12,7 @@ engineered, so the defaults stay conservative.
 ## Stack
 
 Python 3.11 or newer (3.12 in CI), uv with `uv.lock`, pytest, ruff, Docker and Cloud Run. Consumes
-QuantPlatformKit and UsEquityStrategies at pinned revisions.
+QuantPlatformKit and QuantStrategies at pinned revisions.
 
 ## Layout
 

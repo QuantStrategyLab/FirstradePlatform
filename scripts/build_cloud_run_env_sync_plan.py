@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 QPK_SRC = ROOT.parent / "QuantPlatformKit" / "src"
-UES_SRC = ROOT.parent / "UsEquityStrategies" / "src"
+UES_SRC = ROOT.parent / "QuantStrategies" / "src"
 
 
 def _has_catalog_marker(candidate: Path, package_name: str, marker: str) -> bool:
@@ -32,7 +32,7 @@ def _should_add_local_src(candidate: Path) -> bool:
     if candidate == UES_SRC:
         return _has_catalog_marker(
             candidate,
-            "us_equity_strategies",
+            "quant_strategies",
             "global_etf_rotation",
         )
     return True
@@ -69,7 +69,7 @@ from quant_platform_kit.common.cloud_run_env_sync import (  # noqa: E402
     target_env_value,
     target_field,
 )
-from us_equity_strategies.runtime_adapters import (  # noqa: E402
+from quant_strategies.runtime_adapters import (  # noqa: E402
     describe_platform_runtime_requirements,
 )
 
