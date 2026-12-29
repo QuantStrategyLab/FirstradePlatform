@@ -1,0 +1,133 @@
+"""Read-only schema and portfolio evidence checks on a supplied Firstrade session."""
+
+import re
+from collections import Counter, defaultdict
+from datetime import timedelta
+from decimal import Decimal
+from time import monotonic
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
+from firstrade import urls
+from quant_platform_kit.portfolio_book.journal import State
+from quant_platform_kit.portfolio_book.reconciliation import FINAL, _check_orders, _read, balances
+
+from firstrade_platform.application import portfolio_broker as ft
+
+ORIGIN = urlsplit(urls.account_balances(""))[:2]
+PATHS = {"/private/balances": "balances", "/private/positions": "positions",
+         "/private/order_status": "orders", "/private/account_history": "history", "/public/quote": "quotes"}
+WORDS = set("ACH CASH JOURNAL WIRE TRANSFER RECEIPT DEPOSIT WITHDRAWAL DIVIDEND DIVIDENDS DIV QUALIFIED "
+            "NON FOREIGN TAX WITHHELD WITHHOLDING INTEREST CREDIT DEBIT FEE FEES BUY SELL BOUGHT SOLD REINVESTMENT".split())
+
+
+def _readonly(session, out):
+    session.debug = False
+    calls, seconds = Counter(), Counter()
+    out.update(calls=calls, seconds=seconds)
+
+    def read(method, url, *, timeout, allow_redirects, data=None):
+        parsed = urlsplit(url)
+        if (method != "get" or parsed[:2] != ORIGIN or parsed.path not in PATHS
+                or allow_redirects is not False or data is not None):
+            raise ValueError("broker_read_failed")
+        name = PATHS[parsed.path]
+        start = monotonic()
+        calls[name] += 1
+        try:
+            return session._request("get", url=url, timeout=timeout, allow_redirects=False, data=None)
+        finally:
+            seconds[name] += round(monotonic() - start, 4)
+
+    return SimpleNamespace(_request=read)
+
+
+def _fields(rows, symbols):
+    fields = defaultdict(set)
+    for row in rows:
+        for name, value in row.items():
+            if re.fullmatch("[a-zA-Z_]+", name) and name.upper() not in symbols:
+                fields[name].add(type(value).__name__)
+    return {name: sorted(types) for name, types in fields.items()}
+
+
+def _masked(row, symbols):
+    text = f"{row.get(ft.LABEL, '')} {row.get(ft.DESC, '')}".upper()
+    return " ".join(t if t in WORDS - symbols else "#" if t.isdigit() else "*"
+                    for t in re.findall(r"[A-Z]+|[0-9]+", text))
+
+
+def _schema(broker, funds, today, out, expected):
+    key = broker.key
+    raw = dict(balances=broker._get(urls.account_balances(key)), positions=broker._get(urls.account_positions(key)),
+               orders=broker._get(urls.order_list(key)),
+               history=broker._get(urls.account_history(key, "cust", [str(today.date() - timedelta(days=10)), str(today.date())])))
+    rows = {}
+    for name, body in raw.items():
+        if name == "balances":
+            rows[name] = [body.get(ft.RESULT, {})]
+        else:
+            rows[name] = body if isinstance(body, list) else body.get(ft.ITEMS, [])
+    symbols = {str(s).upper() for s in funds} | {str(r.get(ft.SYMBOL)).upper() for group in rows.values() for r in group}
+    out["fields"] = {k: _fields(v, symbols) for k, v in rows.items()}
+    out["envelopes"] = {k: _fields([v], symbols) for k, v in raw.items() if isinstance(v, dict)}
+    out["counts"] = {k: len(v) for k, v in rows.items() if k != "balances"}
+    trades = [r for r in rows["history"] if (r.get(ft.LABEL) or "").upper() in ft.TRADES]
+    remarks = {r[k] for r in rows["orders"] for k in ("remark", "tag") if r.get(k)}
+    out.update(names=sorted({_masked(r, symbols) for r in rows["history"]}), trades=len(trades),
+               remarks=len(remarks), remark_echoed=bool(expected and expected in remarks),
+               margin="margin" in rows["balances"][0], settled_present=ft.SETTLED in rows["balances"][0],
+               trade_ids=bool(trades) and all(r.get(ft.TXID) or r.get("id") for r in trades),
+               order_id_present=bool(trades) and all(r.get(ft.ID) for r in trades),
+               trade_fee_fields=any("fee" in k.lower() or "commission" in k.lower() for r in trades for k in r),
+               trade_times=any("time" in k.lower() for r in trades for k in r),
+               states=Counter(ft.STATES.get(r.get(ft.STATUS, "").upper(), "unknown") for r in rows["orders"]))
+    quotes = [broker._get(urls.quote(key, s)).get(ft.RESULT) or {} for s in funds]
+    out["fields"]["quotes"] = _fields(quotes, symbols)
+    out["quote_status"] = any(ft.HALTED in q or ft.STATUS in q for q in quotes)
+    out["all_quotes_realtime"] = bool(funds) and all(q.get(ft.REAL) == ft.REALTIME for q in quotes)
+    ages = [(today.date() - ft._time(r[ft.ENTERED], broker.zone).date()).days for r in rows["orders"]]
+    out["oldest_order_days"] = max(ages, default=0)
+    out["orders_reach_observed"] = bool(ages and max(ages) >= broker.cfg.orders_reach_days)
+    out["cash_fields_differ"] = bool(out["settled_present"] and
+        rows["balances"][0].get(ft.TOTAL) != rows["balances"][0][ft.SETTLED])
+    return trades
+
+
+def probe(session, key, settings, funds, opening, out, expected_remark=None):
+    """Populate only sanitized evidence. Schema observations survive a failed contract check."""
+    out.update(completed=False, cash_exact=False, opening_present=bool(opening), reads_equal=False)
+    try:
+        broker = ft.PortfolioBroker(_readonly(session, out), key, settings)
+        today = broker.now().astimezone(broker.zone).replace(hour=0, minute=0, second=0, microsecond=0)
+        trades = _schema(broker, funds, today, out, expected_remark)
+        since = max(today - timedelta(days=10), broker._floor())
+        state = State(since, {k: Decimal(v) for k, v in opening.items()}, {})
+        orders, fills, movements = broker.orders(since), broker.fills(since), broker.movements(since)
+        records, executions, state.movements = ({r.id: r for r in h.rows} for h in (orders, fills, movements))
+        _check_orders(state, records, executions, broker.capabilities)
+        final = {r.id for r in records.values() if r.status in FINAL and r.filled}
+        charged = {f.order_id for f in fills.rows if f.fee is not None}
+        current = {k for k in final if records[k].at.date() == today.date()}
+        wider = broker.movements(since - timedelta(days=1))
+        seen = {(r[ft.SYMBOL], ft.TRADES[r[ft.LABEL].upper()], r[ft.DAY]) for r in trades}
+        out["fee_dates_match"] = bool(charged) and all(
+            (r.order.symbol, r.order.side, str(r.at.date())) in seen for r in records.values() if r.id in charged)
+        out.update(final_executed=len(final), charges_present=bool(final) and final <= charged,
+                   executed_today=len(current), same_day_trade_row=any(r[ft.DAY] == str(today.date()) for r in trades),
+                   movements=len(movements.rows), movement_ids_equal=wider.complete and
+                   state.movements == {r.id: r for r in wider.rows if r.at >= since})
+        out["quotes_usable"] = bool(funds) and set(broker.quotes(funds)) == set(funds)
+        first = _read(state, broker)
+        if not first: return
+        out["reads_equal"] = first == _read(state, broker)
+        account, orders, fills, movements = first
+        state.orders, state.fills, state.movements = ({r.id: r for r in h.rows} for h in (orders, fills, movements))
+        expected, _ = balances(state)
+        out["cash_exact"] = bool(opening and out["reads_equal"] and all(f.fee is not None for f in fills.rows)
+                                and {k: v for k, v in expected.items() if v} ==
+                                {k: v.total for k, v in account.cash.items() if v.total})
+        out["completed"] = True
+    except Exception:
+        pass
+    return out
