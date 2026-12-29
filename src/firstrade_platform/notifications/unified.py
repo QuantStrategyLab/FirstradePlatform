@@ -17,9 +17,8 @@ from firstrade_platform.notifications.digest_snapshot import digest_archive
 from firstrade_platform.notifications.digest_snapshot.digest_candidates import project_reports
 from firstrade_platform.notifications.digest_snapshot.digest_routing import defer_routine_cycle_to_digest
 from firstrade_platform.notifications.digest_snapshot.unified_contract import (
-    CandidatePersistenceError, IncidentTracker, NotificationEvent,
-    order_identity_digest, route_notification_event,
-    sgt_business_window, unified_notification_enabled,
+    CandidatePersistenceError, IncidentTracker, NotificationEvent, order_identity_digest,
+    route_notification_event, sgt_business_window, unified_notification_enabled,
 )
 from firstrade_platform.application.account_facts_readonly import AccountFactsUnavailable, _decimal_text
 from quant_platform_kit.notifications.archive_backfill import extract_order_execution_digest
@@ -404,6 +403,8 @@ def _funds_snapshot(binding, target, day, now, read):
 
 
 def emit_candidates(env, *, now=None, read=digest_archive._read, store=None):
+    if env.get("RUNTIME_TARGET_ENABLED") == "false":  # A stopped platform owes no report.
+        return {"status": "target_disabled", "uploaded": False}
     current = now or datetime.now(timezone.utc)
     store = store or GcsJsonStore()
     results = []
@@ -417,8 +418,7 @@ def emit_candidates(env, *, now=None, read=digest_archive._read, store=None):
         def upload(uri, body):
             payload = json.loads(body)
             target = json.loads(binding["RUNTIME_TARGET_JSON"])
-            rows = {}
-            events = {}
+            rows, events = {}, {}
             for report in reports:
                 try:
                     selected, _ = _binding(binding, report)

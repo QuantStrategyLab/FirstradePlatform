@@ -87,6 +87,18 @@ def test_trading_day_matching_dom_cron_still_fails_when_source_absent(client, mo
     assert not any(blob.writes for blob in client.blobs.values())
 
 
+def test_stopped_platform_owes_no_report_even_if_a_binding_says_enabled(client):
+    keys = ("RUNTIME_TARGET_JSON", "DIGEST_OPAQUE_ACCOUNT_UID", "DIGEST_TARGET_ID")
+    binding = {key: ENV[key] for key in keys} | {"RUNTIME_TARGET_ENABLED": "true"}
+    schedule = json.dumps({"scheduler": {"main_time": "45 15 * * *", "timezone": "America/New_York"}})
+    env = {**ENV, "DIGEST_TARGET_BINDINGS_JSON": json.dumps([binding]), "DIGEST_NOTIFICATION_SCHEDULE_JSON": schedule}
+    now = datetime(2026, 12, 29, 1, 35, tzinfo=timezone.utc)
+    with pytest.raises(ValueError, match="candidate_due_source_absent"):
+        unified.emit_candidates({**env, "RUNTIME_TARGET_ENABLED": "true"}, now=now)
+    result = unified.emit_candidates({**env, "RUNTIME_TARGET_ENABLED": "false"}, now=now)
+    assert result == {"status": "target_disabled", "uploaded": False}
+
+
 @pytest.mark.parametrize("error", [Forbidden("synthetic-private"), TimeoutError("synthetic-private")])
 @pytest.mark.parametrize("failed_month", ["2026-10", "2026-11"])
 def test_listing_failure_is_never_empty_even_after_an_empty_month(client, monkeypatch, error, failed_month):
