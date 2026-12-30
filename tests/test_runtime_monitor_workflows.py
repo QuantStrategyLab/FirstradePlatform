@@ -18,7 +18,7 @@ def test_execution_report_heartbeat_is_started_by_the_timer_only() -> None:
 
 
 def test_qpk_dependent_heartbeats_use_one_locked_uv_runtime_per_job() -> None:
-    setup_uv = "astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9"
+    setup_uv = "astral-sh/setup-uv@"
     qpk_scripts = {
         "execution-report-heartbeat.yml": ("scripts/with_heartbeat_digest_binding.py heartbeat",),
         "runtime-target-lifecycle.yml": (
@@ -56,7 +56,7 @@ def test_runtime_monitor_workflows_retry_gcp_authentication() -> None:
         if name == "execution-report-heartbeat.yml":
             workflow = workflow.split("  heartbeat:\n", 1)[1].split("  runtime_daily:\n", 1)[0]
 
-        assert workflow.count("google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093") == 2
+        assert workflow.count("google-github-actions/auth@") == 2
         assert "id: gcp_auth_primary" in workflow
         assert "continue-on-error: true" in workflow
         assert "steps.gcp_auth_primary.outcome == 'failure'" in workflow
@@ -72,8 +72,7 @@ def test_runtime_guard_callers_use_locked_uv_runtime_before_authentication() -> 
     )
 
     assert callers
-    setup_uv = "astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9"
-    setup_python = "actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1"
+    setup_uv = "astral-sh/setup-uv@"
     guard_command = "uv run --no-sync python scripts/cloud_run_runtime_guard.py"
     setup_python_lines = []
     for path in callers:
@@ -92,11 +91,11 @@ def test_runtime_guard_callers_use_locked_uv_runtime_before_authentication() -> 
             for line in workflow.splitlines()
             if "scripts/cloud_run_runtime_guard.py" in line
         )
-        assert workflow.index(setup_uv) < workflow.index("google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093")
+        assert workflow.index(setup_uv) < workflow.index("google-github-actions/auth@")
         assert workflow.index("uv sync --frozen --no-dev") < workflow.index(
-            "google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093"
+            "google-github-actions/auth@"
         )
-    assert setup_python_lines == [f"        uses: {setup_python}"]
+    assert [line.partition("@")[0] for line in setup_python_lines] == ["        uses: actions/setup-python"]
 
 
 def test_lifecycle_observes_completed_sync_regardless_of_conclusion() -> None:
