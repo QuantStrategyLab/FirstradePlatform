@@ -142,6 +142,8 @@ def _smoke(s, job, run, first):
 
 @pytest.mark.parametrize("first", ["together", "cash", "shares"])
 def test_runner_smoke_income_partial_and_cancel(monkeypatch, first):
+    # CI installs the kit without its tests, but checks out the same commit under external.
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "external/QuantPlatformKit/tests"))
     monkeypatch.syspath_prepend(str(Path(book.__file__).resolve().parents[3] / "tests"))
     market = pytest.importorskip("portfolio_book_market")
     market.offline(monkeypatch)
