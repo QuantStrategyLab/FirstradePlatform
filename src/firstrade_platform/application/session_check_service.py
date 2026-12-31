@@ -21,8 +21,8 @@ from firstrade_platform.application.firstrade_client import (
     FirstradeSafetyError,
     is_live_trading_enabled,
     mask_account_id,
-    suppress_firstrade_http_debug,
 )
+from firstrade_platform.application.session_renewal import suppress_firstrade_http_debug, validate_session
 from firstrade_platform.application.state_persistence import (
     GcsStateStore, build_gcs_state_store_from_env, legacy_account_state_id,
 )
@@ -524,8 +524,7 @@ def run_forced_session_renewal(
         if getattr(client, "live_trading_enabled", False):
             raise FirstradeSafetyError("Forced session renewal requires a non-trading client.")
         client.connect(force_login=True, defer_cache_save=True)
-        account = client.select_account(env_reader("FIRSTRADE_ACCOUNT", "") or None)
-        balances = client.get_balances(account)
+        account, balances = validate_session(client, env_reader("FIRSTRADE_ACCOUNT", "") or None)
         client.save_verified_session_cache()
         print(
             "Firstrade forced session renewal "

@@ -7,61 +7,35 @@ platform boundary explicit and defaults every order path to preview mode.
 from __future__ import annotations
 
 import json
-import http.client
-import logging
 import os
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from hashlib import sha256
 from math import isfinite
 from pathlib import Path
 import re
 from time import time
-from threading import RLock
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from firstrade_platform.application.account_payload_utils import flatten_values, float_or_none
+from firstrade_platform.application.session_renewal import (
+    FirstradeCredentialsError,
+    FirstradeMfaRequired,
+    FirstradePlatformError,
+    FirstradeSafetyError,
+    LoginCredentials,
+    SessionReader,
+    build_session,
+    login,
+    mask_account_id,
+    normalize_account_number,
+    session_cache_identity,
+    session_cache_payload,
+    session_state_key,
+    suppress_firstrade_http_debug,
+    verified_session_payload,
+)
 from firstrade_platform.application.state_persistence import GcsStateStore
-
-_HTTP_DEBUG_LOCK = RLock()
-
-
-@contextmanager
-def suppress_firstrade_http_debug():
-    """Quiet inherited SDK debug state for the entire renewal, then restore it."""
-    with _HTTP_DEBUG_LOCK:
-        debuglevel = http.client.HTTPConnection.debuglevel
-        loggers = [logging.getLogger(name) for name in (
-            "", "requests.packages.urllib3", "urllib3", "urllib3.connectionpool",
-        )]
-        levels = [logger.level for logger in loggers]
-        http.client.HTTPConnection.debuglevel = 0
-        for logger in loggers:
-            logger.setLevel(logging.WARNING)
-        try:
-            yield
-        finally:
-            http.client.HTTPConnection.debuglevel = debuglevel
-            for logger, level in zip(loggers, levels):
-                logger.setLevel(level)
-
-
-class FirstradePlatformError(RuntimeError):
-    """Base error for platform integration failures."""
-
-
-class FirstradeCredentialsError(FirstradePlatformError):
-    """Raised when required credentials are missing."""
-
-
-class FirstradeMfaRequired(FirstradePlatformError):
-    """Raised when interactive MFA is required but no MFA code was provided."""
-
-
-class FirstradeSafetyError(FirstradePlatformError):
-    """Raised when an order violates local safety controls."""
 
 
 class FirstradeCachedSessionError(FirstradePlatformError):
@@ -83,14 +57,7 @@ class FirstradeCachedSessionError(FirstradePlatformError):
 
 
 @dataclass(frozen=True)
-class FirstradeCredentials:
-    username: str
-    password: str
-    pin: str = ""
-    email: str = ""
-    phone: str = ""
-    mfa_secret: str = ""
-    mfa_code: str = ""
+class FirstradeCredentials(LoginCredentials):
     cookie_dir: str = ".runtime/firstrade-cookies"
     reuse_session: bool = False
     session_cache_ttl_seconds: int = 691_200
@@ -139,18 +106,6 @@ class FirstradeCredentials:
             debug=(env("FIRSTRADE_DEBUG", "false") or "").lower() == "true",
         )
 
-    def require_login_fields(self) -> None:
-        missing = []
-        if not self.username:
-            missing.append("FIRSTRADE_USERNAME")
-        if not self.password:
-            missing.append("FIRSTRADE_PASSWORD")
-        if missing:
-            raise FirstradeCredentialsError(
-                "Missing required Firstrade credential environment variables: "
-                + ", ".join(missing)
-            )
-
 
 @dataclass(frozen=True)
 class StockOrderRequest:
@@ -168,32 +123,6 @@ class StockOrderRequest:
 
 def is_live_trading_enabled(env: Callable[[str, str | None], str | None] = os.getenv) -> bool:
     return (env("FIRSTRADE_ENABLE_LIVE_TRADING", "false") or "").strip().lower() == "true"
-
-
-def mask_account_id(account_id: str) -> str:
-    """Expose at most two trailing characters; fully mask shorter identifiers."""
-    value = str(account_id or "")
-    if len(value) <= 2:
-        return "*" * len(value)
-    return f"{'*' * (len(value) - 2)}{value[-2:]}"
-
-def normalize_account_number(value: object) -> str | None:
-    """Coerce Firstrade account identifiers to comparable non-empty strings."""
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        text = str(value)
-    elif isinstance(value, float):
-        if not value.is_integer():
-            return None
-        text = str(int(value))
-    elif isinstance(value, str):
-        text = value.strip()
-    else:
-        return None
-    return text or None
-
-
 
 
 def _coerce_positive_float(value: float | None, field: str) -> float | None:
@@ -276,7 +205,7 @@ def validate_stock_order(
             )
 
 
-class FirstradeBrokerClient:
+class FirstradeBrokerClient(SessionReader):
     def __init__(
         self,
         credentials: FirstradeCredentials,
@@ -289,6 +218,7 @@ class FirstradeBrokerClient:
         ohlc_factory: Callable[[Any, str, str], Any] | None = None,
         session_cache_store: GcsStateStore | None = None,
     ) -> None:
+        super().__init__()
         self.credentials = credentials
         self.live_trading_enabled = live_trading_enabled
         self._session_factory = session_factory
@@ -297,8 +227,6 @@ class FirstradeBrokerClient:
         self._quote_factory = quote_factory
         self._ohlc_factory = ohlc_factory
         self._session_cache_store = session_cache_store
-        self.session: Any | None = None
-        self.account_data: Any | None = None
         self.session_reused = False
         self.read_only_transport_enabled = False
         self._readonly_history_url: str | None = None
@@ -333,7 +261,9 @@ class FirstradeBrokerClient:
 
         cookie_dir = Path(self.credentials.cookie_dir)
         cookie_dir.mkdir(parents=True, exist_ok=True)
-        session = self._build_session(session_factory, cookie_dir, debug=False if force_login else self.credentials.debug)
+        session = build_session(
+            self.credentials, session_factory, cookie_dir, debug=False if force_login else self.credentials.debug,
+        )
         if not force_login and self.credentials.reuse_session and self._try_cached_session(
             session,
             account_data_factory=account_data_factory,
@@ -348,27 +278,13 @@ class FirstradeBrokerClient:
         if force_login:
             self._login_for_renewal(session)
         else:
-            self._login(session)
+            login(session, self.credentials.mfa_code)
         self.session = session
         self.account_data = account_data_factory(session)
         self.session_reused = False
         if not defer_cache_save:
             self._save_session_cache(cookie_dir)
         return self
-
-    def _login(self, session: Any, diagnostic: dict[str, str] | None = None) -> None:
-        needs_mfa_code = bool(session.login())
-        if diagnostic is not None:
-            if needs_mfa_code:
-                diagnostic["challenge_required"] = "yes"
-            elif diagnostic["challenge_required"] == "unknown":
-                diagnostic["challenge_required"] = "no"
-        if needs_mfa_code:
-            if not self.credentials.mfa_code:
-                raise FirstradeMfaRequired(
-                    "Firstrade requested MFA. Set FIRSTRADE_MFA_CODE and retry this one validation run."
-                )
-            session.login_two(self.credentials.mfa_code)
 
     def _login_for_renewal(self, session: Any) -> None:
         # The pinned SDK handles seed MFA inside login() and replaces login_json.
@@ -395,7 +311,7 @@ class FirstradeBrokerClient:
                 setattr(session, name, observed)
         with suppress_firstrade_http_debug():
             try:
-                self._login(session, diagnostic)
+                login(session, self.credentials.mfa_code, diagnostic)
                 diagnostic["outcome"] = "success"
             except FirstradeMfaRequired:
                 diagnostic["outcome"] = "mfa_required"
@@ -527,25 +443,8 @@ class FirstradeBrokerClient:
         if session is not None:
             session.session.close()
 
-    def _build_session(
-        self, session_factory: Callable[..., Any], cookie_dir: Path, *, debug: bool | None = None,
-    ) -> Any:
-        # SDK construction with debug=True mutates process-wide logging state.
-        # Serialize that mutation with renewal's temporary suppression scope.
-        with _HTTP_DEBUG_LOCK:
-            return session_factory(
-                username=self.credentials.username,
-                password=self.credentials.password,
-                pin=self.credentials.pin,
-                email=self.credentials.email,
-                phone=self.credentials.phone,
-                mfa_secret=self.credentials.mfa_secret,
-                profile_path=str(cookie_dir),
-                debug=self.credentials.debug if debug is None else debug,
-            )
-
     def _session_cache_path(self, cookie_dir: Path) -> Path:
-        return cookie_dir / f"ft_session_{self._session_cache_identity()}.json"
+        return cookie_dir / f"ft_session_{session_cache_identity(self.credentials.username)}.json"
 
     def _load_read_only_session_cache(self, cookie_dir: Path) -> dict[str, Any] | None:
         if not self.credentials.persist_session_cache and self._session_cache_store is None:
@@ -675,21 +574,7 @@ class FirstradeBrokerClient:
     def _save_session_cache(self, cookie_dir: Path) -> None:
         if not self.credentials.reuse_session or self.session is None:
             return
-        session_obj = getattr(self.session, "session", None)
-        headers = getattr(session_obj, "headers", {}) or {}
-        cookies = {}
-        if hasattr(session_obj, "cookies"):
-            try:
-                cookies = session_obj.cookies.get_dict()
-            except Exception:
-                cookies = {}
-        payload = {
-            "access-token": headers.get("access-token"),
-            "ftat": headers.get("ftat"),
-            "sid": headers.get("sid"),
-            "cookies": cookies,
-            "saved_at": time(),
-        }
+        payload = session_cache_payload(self.session)
         if not payload["ftat"] or not payload["sid"]:
             return
         try:
@@ -708,24 +593,7 @@ class FirstradeBrokerClient:
         """Persist a validated forced-login session; fail closed on shared-store failure."""
         if not self.credentials.reuse_session or not self.credentials.persist_session_cache or self.session is None:
             raise FirstradeSafetyError("Validated session cache is unavailable.")
-        session_obj = getattr(self.session, "session", None)
-        headers = getattr(session_obj, "headers", {}) or {}
-        cookies = {}
-        if hasattr(session_obj, "cookies"):
-            try:
-                cookies = session_obj.cookies.get_dict()
-            except Exception:
-                cookies = {}
-        payload = {
-            "access-token": headers.get("access-token"),
-            "ftat": headers.get("ftat"),
-            "sid": headers.get("sid"),
-            "cookies": cookies,
-            "saved_at": time(),
-        }
-        if any(not isinstance(payload[key], str) or not payload[key].strip()
-               for key in ("access-token", "ftat", "sid")):
-            raise FirstradeSafetyError("Validated session cache is unavailable.")
+        payload = verified_session_payload(self.session)
         try:
             store = self._session_state_store()
             if store is None or store.write_json(self._session_state_key(), payload) is not True:
@@ -748,44 +616,7 @@ class FirstradeBrokerClient:
         )
 
     def _session_state_key(self) -> str:
-        return f"sessions/{self._session_cache_identity()}/latest.json"
-
-    def _session_cache_identity(self) -> str:
-        username = str(self.credentials.username or "").strip().lower()
-        if not username:
-            return "unknown"
-        return sha256(username.encode("utf-8")).hexdigest()[:16]
-
-    def require_connected(self) -> tuple[Any, Any]:
-        if self.session is None or self.account_data is None:
-            raise FirstradePlatformError("Firstrade client is not connected.")
-        return self.session, self.account_data
-
-    def account_numbers(self) -> list[str]:
-        _, account_data = self.require_connected()
-        normalized: list[str] = []
-        for item in list(getattr(account_data, "account_numbers", []) or []):
-            account = normalize_account_number(item)
-            if account is not None:
-                normalized.append(account)
-        return normalized
-
-    def select_account(self, requested_account: str | None = None) -> str:
-        accounts = self.account_numbers()
-        if requested_account:
-            wanted = normalize_account_number(requested_account)
-            if wanted is None or wanted not in accounts:
-                raise FirstradePlatformError(
-                    f"Requested account {mask_account_id(str(requested_account or ''))} was not returned by Firstrade."
-                )
-            return wanted
-        if len(accounts) == 1:
-            return accounts[0]
-        if not accounts:
-            raise FirstradePlatformError("Firstrade returned no accounts.")
-        raise FirstradePlatformError(
-            "Multiple Firstrade accounts are available; set FIRSTRADE_ACCOUNT or pass --account."
-        )
+        return session_state_key(self.credentials.username)
 
     def list_account_summaries(self) -> list[dict[str, Any]]:
         _, account_data = self.require_connected()
@@ -797,19 +628,6 @@ class FirstradeBrokerClient:
             }
             for account in self.account_numbers()
         ]
-
-    def get_balances(self, account: str) -> dict[str, Any]:
-        _, account_data = self.require_connected()
-        balances = dict(account_data.get_account_balances(account))
-        account_balances = {
-            key: value
-            for raw_key, value in dict(getattr(account_data, "account_balances", {}) or {}).items()
-            if (key := normalize_account_number(raw_key)) is not None
-        }
-        account_list_total_value = account_balances.get(account)
-        if account_list_total_value is not None and "account_list_total_value" not in balances:
-            balances["account_list_total_value"] = account_list_total_value
-        return balances
 
     def get_positions(self, account: str) -> dict[str, Any]:
         _, account_data = self.require_connected()
